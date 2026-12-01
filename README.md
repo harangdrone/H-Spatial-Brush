@@ -1,4 +1,4 @@
-> **H-Spatial fork.** This is the [H-Spatial](https://github.com/harangdrone/H-Spatial-Studio) build of [Brush](https://github.com/ArthurBrussee/brush) by Arthur Brussee (Apache-2.0), used as the training engine of H-Spatial Studio.
+> **H-Spatial fork.** This is the [H-Spatial](https://github.com/harangdrone/H-SpatialStudio) build of [Brush](https://github.com/ArthurBrussee/brush) by Arthur Brussee (Apache-2.0), used as the training engine of H-Spatial Studio.
 > Our changes are listed in [CHANGES.md](CHANGES.md); everything else is upstream Brush. Branch `hs-main` holds our work, `main` follows upstream.
 > Binaries: [Releases](https://github.com/harangdrone/H-Spatial-Brush/releases). Please report issues with this build here, not to upstream Brush.
 

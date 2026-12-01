@@ -1,7 +1,7 @@
 # H-Spatial Brush — changes from upstream
 
 This is the H-Spatial fork of [Brush](https://github.com/ArthurBrussee/brush) (Apache-2.0, © Arthur Brussee and contributors).
-It is the training engine used by [H-Spatial Studio](https://github.com/harangdrone/H-Spatial-Studio).
+It is the training engine used by [H-Spatial Studio](https://github.com/harangdrone/H-SpatialStudio).
 Our branch is `hs-main`; `main` mirrors upstream so we can keep following it.
 
 ## hs-v1.0.0-dev.1
