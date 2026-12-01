@@ -9,6 +9,10 @@ on:
   push:
     tags: ["hs-v*"]
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "macOS runner label (macos-latest = arm64; macos-15-intel if arm64 runners are busy — both targets cross-build)"
+        default: macos-latest
 
 permissions:
   contents: write
@@ -19,15 +23,15 @@ env:
 jobs:
   build:
     name: brush-cli ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'mac' && (inputs.mac_runner || vars.HS_MAC_RUNNER || 'macos-latest') || matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: zip }
-          - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.xz }
-          - { os: macos-latest, target: x86_64-apple-darwin, ext: tar.xz }
+          - { os: mac, target: aarch64-apple-darwin, ext: tar.xz }
+          - { os: mac, target: x86_64-apple-darwin, ext: tar.xz }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, ext: tar.xz }
     steps:
       - uses: actions/checkout@v4
@@ -50,9 +54,9 @@ jobs:
         run: cargo build --release --locked -p brush-cli --target ${{ matrix.target }}
 
       - name: Check it runs
-        if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
+          case "${{ matrix.target }}" in *apple-darwin) [ "$(uname -m)" = "${{ matrix.target }}" ] || [ "$(uname -m)-apple-darwin" = "${{ matrix.target }}" ] || [ "$(uname -m)" = arm64 -a "${{ matrix.target }}" = aarch64-apple-darwin ] || { echo "cross-built, not run here"; exit 0; };; esac
           B=target/${{ matrix.target }}/release/brush-cli
           [ "$RUNNER_OS" = "Windows" ] && B=$B.exe
           "$B" --help > help.txt
