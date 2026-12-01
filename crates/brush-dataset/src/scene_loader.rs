@@ -153,6 +153,7 @@ async fn run_loader(
                 has_alpha,
                 alpha_mode: view.image.alpha_mode(),
                 camera: view.camera,
+                view_index: index as u32,
             };
 
             let mut cache = cache.lock().await;

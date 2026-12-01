@@ -87,8 +87,21 @@ pub struct SplatTrainer {
     /// Mip-Splatting 3D filter. Empty disables it. The floor itself lives on
     /// the splats (recomputed at each refine), not here.
     view_cams: Vec<(glam::Vec3, f32)>,
+    /// Per-train-view colour correction `[views, 3, 4]` (RGB affine), only
+    /// when `exposure_compensation` is on. Created in `set_view_cams`.
+    exposure: Option<ExposureOptim>,
+    device: Device,
     #[cfg(not(target_family = "wasm"))]
     lpips: Option<lpips::LpipsModel>,
+}
+
+/// Learnable per-view exposure correction and its optimizer state.
+struct ExposureOptim {
+    param: Param<Tensor<3>>,
+    adam: AdamScaled,
+    state: AdamState<3>,
+    /// Per-step multiplier of the exponential LR schedule.
+    decay: f64,
 }
 
 fn inv_sigmoid(x: Tensor<1>) -> Tensor<1> {
@@ -195,6 +208,8 @@ impl SplatTrainer {
             max_sh_degree: 0,
             rng: rand::rngs::StdRng::seed_from_u64(seed),
             view_cams: Vec::new(),
+            exposure: None,
+            device: device.clone(),
             #[cfg(not(target_family = "wasm"))]
             lpips,
         }
@@ -208,6 +223,30 @@ impl SplatTrainer {
     /// Supply per-train-view (world center, focal-px at native res) to enable
     /// the Mip-Splatting 3D filter (gated on `config.min_scale_factor > 0`).
     pub fn set_view_cams(&mut self, view_cams: Vec<(glam::Vec3, f32)>) {
+        if self.config.exposure_compensation && !view_cams.is_empty() {
+            let n = view_cams.len();
+            // Identity affine per view: [[1,0,0,0],[0,1,0,0],[0,0,1,0]].
+            let mut eye = vec![0.0f32; n * 12];
+            for v in 0..n {
+                eye[v * 12] = 1.0;
+                eye[v * 12 + 5] = 1.0;
+                eye[v * 12 + 10] = 1.0;
+            }
+            let device = if self.device.is_autodiff() { self.device.clone() } else { self.device.clone().autodiff() };
+            let t = Tensor::<3>::from_data(TensorData::new(eye, [n, 3, 4]), &device);
+            let iters = self.config.total_train_iters.max(1) as f64;
+            let decay = if self.config.lr_exposure > 0.0 && self.config.lr_exposure_end > 0.0 {
+                (self.config.lr_exposure_end / self.config.lr_exposure).powf(1.0 / iters)
+            } else {
+                1.0
+            };
+            self.exposure = Some(ExposureOptim {
+                param: Param::from_tensor(t.require_grad()),
+                adam: AdamScaled::new(1e-15),
+                state: AdamState::new(None, false),
+                decay,
+            });
+        }
         self.view_cams = view_cams;
     }
 
@@ -222,6 +261,7 @@ impl SplatTrainer {
 
         let [img_h, img_w] = batch.img_size();
         let camera = batch.camera;
+        let view_index = batch.view_index as usize;
 
         let device = splats.device();
         let has_alpha = batch.has_alpha;
@@ -273,6 +313,31 @@ impl SplatTrainer {
                 .await;
 
             let pred_image = diff_out.img;
+            // Per-view exposure correction: rgb' = A·rgb + b, alpha unchanged.
+            let pred_image = match &self.exposure {
+                Some(exp) if view_index < exp.param.dims()[0] => {
+                    let [h, w, c] = pred_image.dims();
+                    let m: Tensor<2> = exp
+                        .param
+                        .val()
+                        .slice(s![view_index..view_index + 1, .., ..])
+                        .reshape([3, 4]);
+                    let a = m.clone().slice(s![.., 0..3]);
+                    let b = m.slice(s![.., 3..4]).reshape([1, 3]);
+                    let rgb = pred_image
+                        .clone()
+                        .slice(s![.., .., 0..3])
+                        .reshape([h * w, 3]);
+                    let rgb = (rgb.matmul(a.transpose()) + b).reshape([h, w, 3]);
+                    if c > 3 {
+                        let rest = pred_image.slice(s![.., .., 3..c]);
+                        Tensor::cat(vec![rgb, rest], 2)
+                    } else {
+                        rgb
+                    }
+                }
+                _ => pred_image,
+            };
             let refine_weight_holder = diff_out.refine_weight_holder;
             let visible = diff_out.visible;
             let max_radius = diff_out.max_radius;
@@ -352,6 +417,28 @@ impl SplatTrainer {
                 coeffs_grad_sq,
             )
         };
+
+        if let Some(exp) = self.exposure.as_mut() {
+            let lr = self.config.lr_exposure * exp.decay.powi(self.step_count as i32 - 1);
+            let param = exp.param.clone();
+            let stepped = step_param(&exp.adam, lr, param, &mut exp.state, &mut grads, None);
+            // Fix the gauge: a shared colour shift across all views could be
+            // traded against the splat colours, letting the exported model
+            // drift. Keep the mean correction at identity so the splats hold
+            // the "average" exposure.
+            exp.param = stepped.map(|t| {
+                let inner = t.inner();
+                let n = inner.dims()[0];
+                let mean = inner.clone().mean_dim(0); // [1, 3, 4]
+                let mut eye = vec![0.0f32; 12];
+                eye[0] = 1.0;
+                eye[5] = 1.0;
+                eye[10] = 1.0;
+                let eye = Tensor::<3>::from_data(TensorData::new(eye, [1, 3, 4]), &inner.device());
+                let fixed = inner - (mean - eye).expand([n, 3, 4]);
+                Tensor::from_inner(fixed).require_grad()
+            });
+        }
 
         // The optimizer strips autodiff before stepping, so optimizer state
         // (scaling, momentum) lives on the inner device.

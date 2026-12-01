@@ -144,6 +144,9 @@ pub struct SceneBatch {
     pub has_alpha: bool,
     pub alpha_mode: AlphaMode,
     pub camera: Camera,
+    /// Index of the source view in the training scene (for per-view
+    /// parameters such as exposure compensation).
+    pub view_index: u32,
 }
 
 impl SceneBatch {

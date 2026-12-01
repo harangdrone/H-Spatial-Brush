@@ -119,6 +119,25 @@ pub struct TrainConfig {
     #[arg(long, help_heading = "Training options", default_value = "0.1")]
     pub background_noise_strength: f32,
 
+    /// Learn a per-image colour/exposure correction (3x4 affine on RGB)
+    /// during training. Absorbs auto-exposure and white-balance differences
+    /// between photos (common with drone captures) so they don't get baked
+    /// into the splats as floaters or blotches. Only used for training; the
+    /// exported splats are unaffected.
+    #[arg(long, help_heading = "Training options", default_value = "false")]
+    #[serde(default)]
+    pub exposure_compensation: bool,
+
+    /// Start learning rate for the per-image exposure correction.
+    #[arg(long, help_heading = "Training options", default_value = "0.01")]
+    #[serde(default = "default_lr_exposure")]
+    pub lr_exposure: f64,
+
+    /// End learning rate for the per-image exposure correction.
+    #[arg(long, help_heading = "Training options", default_value = "0.001")]
+    #[serde(default = "default_lr_exposure_end")]
+    pub lr_exposure_end: f64,
+
     /// Number of LOD levels to generate after initial training (0 = disabled).
     #[arg(long, help_heading = "LOD options", default_value = "0")]
     pub lod_levels: u32,
@@ -141,6 +160,14 @@ pub struct TrainConfig {
     /// estimated from the camera spacing (with a 1m minimum).
     #[arg(long, help_heading = "Training options")]
     pub random_init_scene_scale: Option<f32>,
+}
+
+fn default_lr_exposure() -> f64 {
+    0.01
+}
+
+fn default_lr_exposure_end() -> f64 {
+    0.001
 }
 
 impl Default for TrainConfig {
