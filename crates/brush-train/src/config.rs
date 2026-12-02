@@ -89,6 +89,22 @@ pub struct TrainConfig {
     #[arg(long, help_heading = "Training options", default_value = "0.004")]
     pub opac_decay: f32,
 
+    /// Weight of an L1 penalty on the opacity of the splats seen in each
+    /// step. Pushes splats that are not needed towards zero opacity (they are
+    /// then pruned and their budget reused), so a surface ends up as a few
+    /// opaque splats instead of many faint, overlapping ones that turn into
+    /// haze from new viewpoints. 0 disables.
+    #[arg(long, help_heading = "Training options", default_value = "0.0")]
+    #[serde(default)]
+    pub opacity_reg: f32,
+
+    /// Weight of an L1 penalty on the size of the splats seen in each step,
+    /// measured relative to the scene scale. Keeps splats from growing large to
+    /// cover detail they can't resolve. 0 disables.
+    #[arg(long, help_heading = "Training options", default_value = "0.0")]
+    #[serde(default)]
+    pub scale_reg: f32,
+
     /// Mip-Splatting 3D-filter strength (the paper's `s`): each splat gets a
     /// per-splat world-space scale floor `sqrt(min_scale_factor) · pixel size
     /// at the nearest observing camera`, i.e. a ~0.32px std-dev floor at the

@@ -390,6 +390,26 @@ impl SplatTrainer {
                     ) * self.config.lpips_loss_weight;
             }
 
+            // Opacity / size penalties on the splats this view sees (mean over
+            // them). Splats only ever seen from far away still get one, just
+            // less often, so nothing unseen is pushed out between its views.
+            let (opacity_reg, scale_reg) = (self.config.opacity_reg, self.config.scale_reg);
+            if opacity_reg > 0.0 || scale_reg > 0.0 {
+                let vis: Tensor<1> = Tensor::from_inner(visible.clone());
+                let n_vis = diff_out.num_visible.max(1) as f32;
+                if opacity_reg > 0.0 {
+                    loss = loss
+                        + (splats.opacities() * vis.clone()).sum() * (opacity_reg / n_vis);
+                }
+                if scale_reg > 0.0 {
+                    let n = splats.num_splats() as i32;
+                    let size = splats.scales().mean_dim(1).reshape([n]);
+                    loss = loss
+                        + (size * vis).sum()
+                            * (scale_reg / (n_vis * median_scale.max(1e-6)));
+                }
+            }
+
             // Strip the autodiff graph off the loss so consumers can read the
             // scalar later without keeping the backward pass alive.
             let loss_inner = loss.clone().inner();
@@ -555,7 +575,19 @@ impl SplatTrainer {
         // current 3D-filter floor into them first — split/clone/prune then see
         // the splat's true scales with no double-apply. A freshly recomputed
         // floor is attached at the end (below), once positions/count are known.
-        let splats = splats.bake_min_scale();
+        //
+        // H-Spatial: baking here and attaching a new floor below applied the
+        // floor once more at every refine (s² + f² + f² + …) and cut opacity by
+        // the same factor each time, so small splats kept growing and fading.
+        // Until the freeze, drop the old floor instead (the raw params never held
+        // it) and attach the fresh one below; at the freeze, bake it exactly once.
+        let mut splats = splats;
+        let splats = if progress >= MIN_SCALE_FREEZE_FRAC {
+            splats.bake_min_scale()
+        } else {
+            splats.min_scale = None;
+            splats
+        };
         let device = splats.device();
 
         let refiner = self
