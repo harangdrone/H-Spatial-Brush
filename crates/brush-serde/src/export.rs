@@ -80,7 +80,7 @@ struct DynamicPly {
     vertex: Vec<DynamicPlyGaussian>,
 }
 
-async fn read_splat_data(splats: Splats) -> Result<DynamicPly, ExportError> {
+async fn read_splat_data(splats: Splats, min_opacity: f32) -> Result<DynamicPly, ExportError> {
     let data = Transaction::default()
         .register(splats.transforms.val())
         .register(splats.raw_opacities.val())
@@ -119,9 +119,15 @@ async fn read_splat_data(splats: Splats) -> Result<DynamicPly, ExportError> {
     let coeffs_per_channel = sh_coeffs_for_degree(sh_degree) as usize;
     let rest_coeffs_per_channel = coeffs_per_channel - 1;
 
-    let vertices = (0..splats.num_splats())
+    // Raw opacities are logits; compare in logit space to skip the sigmoid.
+    let min_logit = if min_opacity > 0.0 {
+        (min_opacity / (1.0 - min_opacity)).ln()
+    } else {
+        f32::NEG_INFINITY
+    };
+    let vertices = (0..splats.num_splats() as usize)
+        .filter(|&i| raw_opacities[i] >= min_logit)
         .map(|i| {
-            let i = i as usize;
             // Read SH data from [coeffs, channel] format
             let sh_start = i * sh_coeffs_num * 3;
             let sh_end = (i + 1) * sh_coeffs_num * 3;
@@ -181,11 +187,22 @@ async fn read_splat_data(splats: Splats) -> Result<DynamicPly, ExportError> {
 }
 
 pub async fn splat_to_ply(splats: Splats, up_axis: Option<Vec3>) -> Result<Vec<u8>, ExportError> {
+    splat_to_ply_pruned(splats, up_axis, 0.0).await
+}
+
+/// Like [`splat_to_ply`], but leaves out splats whose final opacity is below
+/// `min_opacity` (0 keeps everything). Nearly transparent splats add little to
+/// the image but cost file size and render time.
+pub async fn splat_to_ply_pruned(
+    splats: Splats,
+    up_axis: Option<Vec3>,
+    min_opacity: f32,
+) -> Result<Vec<u8>, ExportError> {
     // Fold any 3D-filter floor into the stored scales/opacity so the ply holds
     // ordinary derived values — the floor is never written as a separate field.
     let splats = splats.bake_min_scale();
     let sh_degree = splats.sh_degree();
-    let ply = read_splat_data(splats.clone()).await?;
+    let ply = read_splat_data(splats.clone(), min_opacity).await?;
 
     let render_mode_str = if splats.render_mip { "mip" } else { "default" };
 

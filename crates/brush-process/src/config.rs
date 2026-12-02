@@ -45,6 +45,11 @@ pub struct ProcessConfig {
         default_value = "export_{iter}.ply"
     )]
     pub export_name: String,
+    /// Leave splats whose final opacity is below this out of exported files
+    /// (they barely change the image but cost size and render time). 0 keeps all.
+    #[arg(long, help_heading = "Process options", default_value = "0.0")]
+    #[serde(default)]
+    pub export_min_opacity: f32,
 }
 
 #[derive(Parser, Clone, Serialize, Deserialize)]

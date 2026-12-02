@@ -243,6 +243,7 @@ pub(crate) async fn train_stream(
                     exp_total,
                     up_axis,
                     train_stream_config.load_config.units_per_meter,
+                    process_config.export_min_opacity,
                 )
                 .await
                 .with_context(|| "Export at LOD boundary failed");
@@ -409,6 +410,7 @@ pub(crate) async fn train_stream(
                     exp_total,
                     up_axis,
                     train_stream_config.load_config.units_per_meter,
+                    process_config.export_min_opacity,
                 )
                 .await
                 .with_context(|| format!("Export at iteration {iter} failed"));
@@ -639,6 +641,7 @@ async fn export_checkpoint(
     total_steps: u32,
     up_axis: Option<glam::Vec3>,
     units_per_meter: f32,
+    min_opacity: f32,
 ) -> Result<(), anyhow::Error> {
     tokio::fs::create_dir_all(&export_path)
         .await
@@ -646,7 +649,7 @@ async fn export_checkpoint(
     let digits = ((total_steps as f64).log10().floor() as usize) + 1;
     let export_name = export_name.replace("{iter}", &format!("{iter:0digits$}"));
     // Training runs in metres; write the file back in the dataset's units.
-    let splat_data = brush_serde::splat_to_ply(splats.scaled(units_per_meter), up_axis)
+    let splat_data = brush_serde::splat_to_ply_pruned(splats.scaled(units_per_meter), up_axis, min_opacity)
         .await
         .context("Serializing splat data")?;
     tokio::fs::write(export_path.join(&export_name), splat_data)

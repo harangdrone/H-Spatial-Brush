@@ -77,8 +77,9 @@ pub struct TrainConfig {
 
     /// Split any splat whose max screen-space extent exceeds this fraction of
     /// the image dimension, shrinking the children so they land at (at most)
-    /// this size on screen. 0 disables.
-    #[arg(long, help_heading = "Refine options", default_value = "0.5")]
+    /// this size on screen. 0 disables. Lower values stop large faint splats
+    /// that look fine from the photos but read as haze from new viewpoints.
+    #[arg(long, help_heading = "Refine options", default_value = "0.3")]
     pub split_at_screen_size: f32,
 
     /// Weight of SSIM loss (compared to l1 loss)
