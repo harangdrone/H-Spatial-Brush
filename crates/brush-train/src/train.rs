@@ -322,13 +322,22 @@ impl SplatTrainer {
                         .val()
                         .slice(s![view_index..view_index + 1, .., ..])
                         .reshape([3, 4]);
-                    let a = m.clone().slice(s![.., 0..3]);
-                    let b = m.slice(s![.., 3..4]).reshape([1, 3]);
-                    let rgb = pred_image
-                        .clone()
-                        .slice(s![.., .., 0..3])
-                        .reshape([h * w, 3]);
-                    let rgb = (rgb.matmul(a.transpose()) + b).reshape([h, w, 3]);
+                    // out[c] = sum_j A[c][j]·in[j] + b[c], written as three
+                    // broadcast multiply-adds instead of a [h·w,3]x[3,3] matmul.
+                    // The matmul's backward for A is a [3,h·w]x[h·w,3] product
+                    // with a reduction axis as long as the image (23M+ for
+                    // 24 MP photos); cubecl runs it as one long dispatch, which
+                    // trips the Windows GPU watchdog (TDR) and loses the device.
+                    // Broadcast ops backprop through parallel sum reductions.
+                    let at = m.clone().slice(s![.., 0..3]).transpose(); // [j, c]
+                    let b = m.slice(s![.., 3..4]).reshape([1, 1, 3]);
+                    let src = pred_image.clone().slice(s![.., .., 0..3]);
+                    let mut rgb = b.expand([h, w, 3]);
+                    for j in 0..3 {
+                        let col = src.clone().slice(s![.., .., j..j + 1]); // [h, w, 1]
+                        let row = at.clone().slice(s![j..j + 1, ..]).reshape([1, 1, 3]);
+                        rgb = rgb + col * row;
+                    }
                     if c > 3 {
                         let rest = pred_image.slice(s![.., .., 3..c]);
                         Tensor::cat(vec![rgb, rest], 2)

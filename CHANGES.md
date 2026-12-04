@@ -4,6 +4,13 @@ This is the H-Spatial fork of [Brush](https://github.com/ArthurBrussee/brush) (A
 It is the training engine used by [H-Spatial Studio](https://github.com/harangdrone/H-SpatialStudio).
 Our branch is `hs-main`; `main` mirrors upstream so we can keep following it.
 
+## hs-v1.0.0-dev.3
+
+Same upstream base as dev.1, plus everything in dev.2 and:
+
+- **Exposure compensation on very large photos** (fix): the per-image colour transform was applied with a `[h·w, 3] × [3, 3]` matmul. Its backward pass is a product with a reduction axis as long as the image (23 M for 24 MP photos), which ran as one long GPU dispatch and tripped the Windows GPU watchdog, losing the device a few seconds into training. It is now three broadcast multiply-adds, whose backward pass uses parallel sum reductions. Same result; also about 20% faster with `--exposure-compensation` on.
+  Modified file: `crates/brush-train/src/train.rs`.
+
 ## hs-v1.0.0-dev.2
 
 Same upstream base as dev.1, plus:
