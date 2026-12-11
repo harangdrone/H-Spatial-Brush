@@ -301,6 +301,7 @@ pub(crate) async fn train_stream(
         }
 
         let step_time = Instant::now();
+        let prof_on = brush_train::prof::begin_step(device, iter, splats.num_splats());
 
         let batch = dataloader
             .next_batch()
@@ -311,6 +312,9 @@ pub(crate) async fn train_stream(
         // then strip back to inner so the viewer slot sees plain splats.
         // `step` immediately replaces `splats` with the returned value, so we
         // can move it here instead of cloning every iteration.
+        if prof_on {
+            brush_train::prof::mark(device, "data");
+        }
         let diff_splats = splats.train();
         let (new_diff_splats, stats) = trainer.step(batch, diff_splats).await;
         splats = new_diff_splats.valid();
@@ -347,6 +351,10 @@ pub(crate) async fn train_stream(
             }
         };
         slot.set(0, splats.clone());
+        brush_train::prof::mark(device, "refine");
+        if let Some(summary) = brush_train::prof::end_step(iter + 1) {
+            eprintln!("{summary}");
+        }
         let refine_dur = refine_start.elapsed();
 
         // We just finished iter 'iter', now starting iter + 1.

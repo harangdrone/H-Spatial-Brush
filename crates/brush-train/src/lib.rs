@@ -4,6 +4,7 @@ pub mod config;
 pub mod eval;
 pub mod lod;
 pub mod msg;
+pub mod prof;
 pub mod train;
 
 mod adam_scaled;

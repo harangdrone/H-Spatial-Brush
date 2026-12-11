@@ -311,6 +311,7 @@ impl SplatTrainer {
             let diff_out = render_splats(render_input, &camera, img_size, background)
                 .instrument(trace_span!("Forward"))
                 .await;
+            crate::prof::mark(&device, "forward");
 
             let pred_image = diff_out.img;
             // Per-view exposure correction: rgb' = A·rgb + b, alpha unchanged.
@@ -422,7 +423,13 @@ impl SplatTrainer {
             // Strip the autodiff graph off the loss so consumers can read the
             // scalar later without keeping the backward pass alive.
             let loss_inner = loss.clone().inner();
+            if crate::prof::active() {
+                // Force the lazy loss graph so its time is not booked to backward.
+                let _ = loss_inner.clone().into_data_async().await;
+                crate::prof::mark(&device, "loss");
+            }
             let mut grads = splats.bwd_validate(loss).await;
+            crate::prof::mark(&device, "backward");
 
             let refine_weight = refine_weight_holder
                 .grad_remove(&mut grads)
@@ -468,6 +475,8 @@ impl SplatTrainer {
                 Tensor::from_inner(fixed).require_grad()
             });
         }
+
+        crate::prof::mark(&device, "exposure");
 
         // The optimizer strips autodiff before stepping, so optimizer state
         // (scaling, momentum) lives on the inner device.
@@ -529,6 +538,7 @@ impl SplatTrainer {
             });
             splats
         });
+        crate::prof::mark(&device, "optimizer");
 
         trace_span!("Housekeeping").in_scope(|| {
             // Refine state accumulates on the inner (non-autodiff) device.
@@ -540,6 +550,7 @@ impl SplatTrainer {
                 .get_or_insert_with(|| RefineRecord::new(splats.num_splats(), &device));
             record.gather_stats(refine_weight, visible.clone(), max_radius);
         });
+        crate::prof::mark(&device, "stats");
 
         // Noise uses the forward's floored opacities, without building an autodiff graph.
         let samples = Tensor::random(
@@ -564,6 +575,7 @@ impl SplatTrainer {
             let out = inner.slice_assign(s![.., 0..3], noised_means);
             Tensor::from_inner(out).require_grad()
         });
+        crate::prof::mark(&device, "noise");
 
         let stats = TrainStepStats {
             num_visible,

@@ -41,3 +41,18 @@ python bench.py compare --root <bench root> --set cafe132 --sheet novel_compare.
 Anything after `--` is passed to brush-cli as is. `results.csv` collects one row per run; each run folder has `cmd.txt`, `log.txt`, `metrics.json`, `per_image.json` and `novel/`. The final PLY and eval renders are deleted unless `--keep-ply` / `--keep-eval`.
 
 Comparing builds: use the same machine, set and profile. Speed and memory are only comparable on the same GPU.
+
+## Speed profile
+
+Stage times (GPU synced at each stage, so the window runs slower than normal):
+
+```
+HS_PROFILE=3000:300 HS_PROFILE_OUT=prof.json brush-cli <dataset> --total-train-iters 3300 ...
+```
+
+Kernel times per stage (slow; keep the window short):
+
+```
+CUBECL_DEBUG_OPTION=profile CUBECL_DEBUG_LOG=kern.log HS_PROFILE=3000:10 brush-cli <dataset> --total-train-iters 3010 ...
+python3 hs-bench/kernels.py kern.log
+```
