@@ -405,7 +405,10 @@ impl AdamOps for burn_cubecl::CubeBackend {
         let grad_sq = into_contiguous(grad_sq);
         let scale = into_contiguous(scale);
         let n = param.shape().num_elements();
-        assert!(s.cols.is_multiple_of(2), "adam_step_bf16 needs an even column count");
+        assert!(
+            s.cols.is_multiple_of(2),
+            "adam_step_bf16 needs an even column count"
+        );
         let device = param.device.clone();
         let client = param.client.clone();
         let p_shape: Vec<usize> = param.shape().as_slice().to_vec();

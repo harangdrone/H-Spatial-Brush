@@ -4,6 +4,15 @@ This is the H-Spatial fork of [Brush](https://github.com/ArthurBrussee/brush) (A
 It is the training engine used by [H-Spatial Studio](https://github.com/harangdrone/H-SpatialStudio).
 Our branch is `hs-main`; `main` mirrors upstream so we can keep following it.
 
+## Unreleased (next dev build)
+
+Everything in dev.3, plus:
+
+- **Adam moments in bf16 by default** (memory): the optimizer's first and second moments are stored as bf16 pairs packed into f32 slots, with stochastic rounding so they are not biased. Opacity and the per-splat SH second moment stay f32. Peak training memory on an M1 Pro, 7000 steps: 7.56 → 7.12 GB (1.57 M splats) and 9.9 → 8.4 GB (2.47 M splats); speed and PSNR unchanged. Set `HS_ADAM_MOMENTS=f32` to keep full f32 moments.
+  Modified files: `crates/brush-train/src/adam_kernel.rs`, `crates/brush-train/src/adam_scaled.rs`.
+- **Faster training steps** (speed, same results): the SSIM loss backward runs in two passes; the rasterize backward kernel walks each tile in two pixel strips; each Adam step is one custom kernel; the SH gradient mean square comes out of the project backward kernel. 7000 steps on 113 photos: about 0.185 → 0.12–0.145 s per step. The old paths stay behind `HS_RBWD=legacy` and `HS_ADAM=legacy` for comparison.
+  Modified files: `crates/brush-loss/src/lib.rs`, `crates/brush-render/src/bwd/`, `crates/brush-train/src/`.
+
 ## hs-v1.0.0-dev.3
 
 Same upstream base as dev.1, plus everything in dev.2 and:

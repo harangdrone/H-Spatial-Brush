@@ -11,18 +11,24 @@ pub fn set_legacy_adam(on: bool) {
     LEGACY_ADAM.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-static BF16_MOMENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// 0 = follow `HS_ADAM_MOMENTS` (default bf16), 1 = bf16, 2 = f32.
+static BF16_MOMENTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Keep Adam moments as bf16 pairs packed into f32 slots (stochastic
-/// rounding) to roughly halve optimizer memory. Also `HS_ADAM_MOMENTS=bf16`.
+/// rounding). On by default: it cuts peak training memory (6-15% in our
+/// benches) with the same speed and PSNR. `HS_ADAM_MOMENTS=f32` or
+/// `set_bf16_moments(false)` keeps full f32 moments.
 pub fn set_bf16_moments(on: bool) {
-    BF16_MOMENTS.store(on, std::sync::atomic::Ordering::Relaxed);
+    BF16_MOMENTS.store(if on { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn bf16_moments() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    BF16_MOMENTS.load(std::sync::atomic::Ordering::Relaxed)
-        || *ENV.get_or_init(|| std::env::var("HS_ADAM_MOMENTS").is_ok_and(|v| v == "bf16"))
+    match BF16_MOMENTS.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => *ENV.get_or_init(|| std::env::var("HS_ADAM_MOMENTS").map_or(true, |v| v != "f32")),
+    }
 }
 
 fn legacy_adam() -> bool {
@@ -345,7 +351,7 @@ mod tests {
             pb = if step == 0 {
                 adam.step_burn(0.3, pb, &g, gsq, &mut sb)
             } else {
-                adam.step_kernel(0.3, pb, &g, gsq, &mut sb)
+                adam.step_kernel_with(0.3, pb, &g, gsq, &mut sb, false)
             };
         }
         let d = max_rel_diff(pa, pb).await;
