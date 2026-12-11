@@ -24,3 +24,18 @@ pub(crate) fn legacy_rasterize_backward() -> bool {
     LEGACY_RBWD.load(std::sync::atomic::Ordering::Relaxed)
         || *ENV.get_or_init(|| std::env::var("HS_RBWD").is_ok_and(|v| v == "legacy"))
 }
+
+// SH second-moment input: ProjectBackwards' per-row mean square by default,
+// the old square + reduce + gather with `HS_SHSQ=legacy` / the setter (A/B).
+static LEGACY_SHSQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn set_legacy_coeffs_sq(on: bool) {
+    LEGACY_SHSQ.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn legacy_coeffs_sq() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    LEGACY_SHSQ.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("HS_SHSQ").is_ok_and(|v| v == "legacy"))
+}

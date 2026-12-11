@@ -174,6 +174,7 @@ impl SplatBwdOps for CubeBackend {
         let v_coeffs = create_tensor([rows, coeffs, 3], &device, DType::F32);
         let v_raw_opac = create_tensor([rows], &device, DType::F32);
         let v_refine_weight = create_tensor([rows], &device, DType::F32);
+        let v_coeffs_sq = create_tensor([rows], &device, DType::F32);
 
         let uniforms = project_uniforms.to_launch_object();
         let cube_dim = CubeDim::new_1d(kernels::project_backwards::WG_SIZE);
@@ -193,6 +194,7 @@ impl SplatBwdOps for CubeBackend {
                 v_coeffs.clone().into_tensor_arg(),
                 v_raw_opac.clone().into_tensor_arg(),
                 v_refine_weight.clone().into_tensor_arg(),
+                v_coeffs_sq.clone().into_tensor_arg(),
                 uniforms,
                 mip_splat,
                 has_min_scale,
@@ -206,6 +208,7 @@ impl SplatBwdOps for CubeBackend {
             v_coeffs,
             v_raw_opac,
             v_refine_weight,
+            v_coeffs_sq,
         }
     }
 }

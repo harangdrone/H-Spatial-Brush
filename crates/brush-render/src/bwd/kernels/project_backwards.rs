@@ -103,6 +103,7 @@ fn write_zero_row(
     v_coeffs: &mut Tensor<f32>,
     v_raw_opac: &mut Tensor<f32>,
     v_refine_weight: &mut Tensor<f32>,
+    v_coeffs_sq: &mut Tensor<f32>,
     row: u32,
     #[comptime] sh_degree: u32,
 ) {
@@ -116,6 +117,7 @@ fn write_zero_row(
     }
     v_raw_opac[row as usize] = 0.0f32;
     v_refine_weight[row as usize] = 0.0f32;
+    v_coeffs_sq[row as usize] = 0.0f32;
 }
 
 /// Outputs are compact with a zero row in front: row 0 is what culled splats
@@ -134,6 +136,7 @@ pub fn project_backwards_kernel(
     v_coeffs: &mut Tensor<f32>,
     v_raw_opac: &mut Tensor<f32>,
     v_refine_weight: &mut Tensor<f32>,
+    v_coeffs_sq: &mut Tensor<f32>,
     u: ProjectUniforms,
     #[comptime] mip_splatting: bool,
     #[comptime] has_min_scale: bool,
@@ -150,6 +153,7 @@ pub fn project_backwards_kernel(
             v_coeffs,
             v_raw_opac,
             v_refine_weight,
+            v_coeffs_sq,
             row,
             sh_degree,
         );
@@ -189,6 +193,7 @@ pub fn project_backwards_kernel(
             v_coeffs,
             v_raw_opac,
             v_refine_weight,
+            v_coeffs_sq,
             row,
             sh_degree,
         );
@@ -221,6 +226,14 @@ pub fn project_backwards_kernel(
     let coeff_base = global_gid * comptime![num_sh_coeffs(sh_degree) * 3u32];
     let v_color = Vec3A::new(v_color_r, v_color_g, v_color_b);
     sh_coeffs_to_color_vjp(v_coeffs, coeff_out_base, sh_degree, v, v_color);
+    // Mean square of this row's SH gradient, for Adam's per-splat second
+    // moment (saves squaring + reducing the whole compact tensor).
+    let mut sq_sum = 0.0f32;
+    for k in 0u32..comptime![num_sh_coeffs(sh_degree) * 3u32] {
+        let g = v_coeffs[(coeff_out_base + k) as usize];
+        sq_sum += g * g;
+    }
+    v_coeffs_sq[row as usize] = sq_sum / comptime![(num_sh_coeffs(sh_degree) * 3u32) as f32];
     let v_v_sh = sh_color_viewdir_vjp(sh_coeffs, coeff_base, sh_degree, v, v_color);
     let v_dot_vv = v.dot(v_v_sh);
     let v_mean_from_sh = v_v_sh.sub(v.scale(v_dot_vv)).scale(1.0f32 / u_len);

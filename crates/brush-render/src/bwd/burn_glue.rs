@@ -31,6 +31,8 @@ pub(crate) struct SplatGrads<B: Backend> {
     pub v_coeffs: FloatTensor<B>,
     pub v_raw_opac: FloatTensor<B>,
     pub v_refine_weight: FloatTensor<B>,
+    /// Per-row mean of `v_coeffs` squared (`[rows]`).
+    pub v_coeffs_sq: FloatTensor<B>,
 }
 
 /// Concrete backward kernels behind [`SplatOps::render`]. Deliberately not
@@ -108,6 +110,7 @@ fn project_bwd_metadata(
         v_coeffs: f32_spec(Shape::new([rows, coeffs, 3])),
         v_raw_opac: f32_spec(Shape::new([rows])),
         v_refine_weight: f32_spec(Shape::new([rows])),
+        v_coeffs_sq: f32_spec(Shape::new([rows])),
     }
 }
 
@@ -219,12 +222,18 @@ impl<B: Backend + SplatBwdOps> Backward<B, NUM_BWD_ARGS> for RenderBackwards {
         // result skips squaring the dense `[N, coeffs, 3]` gradient, which
         // burn will not fuse into the reduce that consumes it.
         if let Some(node) = coeffs_grad_sq_parent {
-            let coeffs = state.project_uniforms.sh_degree;
-            let trailing = (sh_coeffs_for_degree(coeffs) * 3) as f32;
-            let sq = B::float_mul(compact_coeffs.clone(), compact_coeffs);
-            let sq = B::float_sum_dims(sq, &[1, 2]);
-            let mean = B::float_div_scalar(sq, burn::tensor::Scalar::Float(trailing as f64));
-            grads.register::<B>(node.id, B::float_select(mean, 0, inv));
+            let n = burn::backend::TensorMetadata::shape(&inv)[0];
+            if super::legacy_coeffs_sq() {
+                let coeffs = state.project_uniforms.sh_degree;
+                let trailing = (sh_coeffs_for_degree(coeffs) * 3) as f32;
+                let sq = B::float_mul(compact_coeffs.clone(), compact_coeffs);
+                let sq = B::float_sum_dims(sq, &[1, 2]);
+                let mean = B::float_div_scalar(sq, burn::tensor::Scalar::Float(trailing as f64));
+                grads.register::<B>(node.id, B::float_select(mean, 0, inv));
+            } else {
+                let dense_sq = B::float_select(splat_grads.v_coeffs_sq, 0, inv);
+                grads.register::<B>(node.id, B::float_reshape(dense_sq, Shape::new([n, 1, 1])));
+            }
         }
     }
 }

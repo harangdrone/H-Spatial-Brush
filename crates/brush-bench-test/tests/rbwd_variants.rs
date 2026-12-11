@@ -116,3 +116,47 @@ async fn strip_backward_matches_single_group() {
         }
     }
 }
+
+async fn coeffs_sq(legacy: bool, device: &burn::tensor::Device) -> Vec<f32> {
+    brush_render::bwd::set_legacy_coeffs_sq(legacy);
+    let cam = Camera::new(
+        glam::vec3(0.0, 0.0, -3.0),
+        glam::Quat::IDENTITY,
+        0.7,
+        0.6,
+        glam::vec2(0.5, 0.5),
+        CameraModel::Pinhole,
+    );
+    let diff = brush_render::bwd::render_splats(
+        scene(6000, device),
+        &cam,
+        glam::uvec2(157, 131),
+        Vec3::new(0.1, 0.2, 0.3),
+    )
+    .await;
+    let out: Tensor<3> = diff.img;
+    let g = ((out.clone() * out.clone()).sum() + out.mean()).backward();
+    brush_render::bwd::set_legacy_coeffs_sq(false);
+    let sq = diff.coeffs_grad_sq_holder.grad(&g).expect("coeffs sq grad");
+    assert_eq!(sq.dims()[0], 6000);
+    sq.into_data_async()
+        .await
+        .expect("sq")
+        .try_into_vec::<f32>()
+        .expect("f32")
+}
+
+#[tokio::test]
+async fn coeffs_sq_from_kernel_matches_reduce() {
+    let device =
+        burn::tensor::Device::from(brush_cube::test_helpers::test_device().await).autodiff();
+    let a = coeffs_sq(true, &device).await;
+    let b = coeffs_sq(false, &device).await;
+    let scale = a.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let diff = a
+        .iter()
+        .zip(&b)
+        .fold(0f32, |m, (x, y)| m.max((x - y).abs()));
+    assert!(scale > 0.0);
+    assert!(diff <= 1e-5 * scale, "max diff {diff:e} vs scale {scale:e}");
+}

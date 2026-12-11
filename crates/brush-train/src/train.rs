@@ -451,6 +451,14 @@ impl SplatTrainer {
                     bwd_label = "backward_rbwd_old";
                 }
             }
+            // HS_SHSQ_AB=1: alternate the SH grad-square paths step by step.
+            if crate::prof::active() && std::env::var("HS_SHSQ_AB").is_ok() {
+                let legacy = !self.step_count.is_multiple_of(2);
+                brush_render::bwd::set_legacy_coeffs_sq(legacy);
+                if legacy {
+                    bwd_label = "backward_shsq_old";
+                }
+            }
             let mut grads = splats.bwd_validate(loss).await;
             crate::prof::mark(&device, bwd_label);
 
