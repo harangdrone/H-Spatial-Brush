@@ -428,8 +428,19 @@ impl SplatTrainer {
                 let _ = loss_inner.clone().into_data_async().await;
                 crate::prof::mark(&device, "loss");
             }
+            // HS_LOSS_AB=1: alternate the loss-backward kernels step by step
+            // (identical gradients) so the profile compares them in one run.
+            let ab_legacy = crate::prof::active()
+                && std::env::var("HS_LOSS_AB").is_ok()
+                && self.step_count.is_multiple_of(2);
+            if crate::prof::active() && std::env::var("HS_LOSS_AB").is_ok() {
+                brush_loss::set_legacy_backward(ab_legacy);
+            }
             let mut grads = splats.bwd_validate(loss).await;
-            crate::prof::mark(&device, "backward");
+            crate::prof::mark(
+                &device,
+                if ab_legacy { "backward_old" } else { "backward" },
+            );
 
             let refine_weight = refine_weight_holder
                 .grad_remove(&mut grads)

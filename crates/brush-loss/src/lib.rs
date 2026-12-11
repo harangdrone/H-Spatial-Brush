@@ -769,6 +769,375 @@ mod kernels {
         }
     }
 
+    /// Backward, pass A (H-Spatial): the SSIM partials `chain * (dmu1,
+    /// dsigma1, dsigma12)` of every in-image pixel, written to
+    /// `partial_map[(c * 3 + k), y, x]`. Same 16x16 tile and HALO as the
+    /// forward, so each pixel's statistics are computed once instead of the
+    /// ~5x the single-pass kernel paid for its 8x8 tiles. Launched for the
+    /// rgb channels only. Arithmetic matches `image_loss_backward_kernel`.
+    #[allow(clippy::assign_op_pattern)]
+    #[cube(launch)]
+    pub fn ssim_partials_kernel<F: Float>(
+        pred: &Tensor<F>,
+        gt_packed: &Tensor<u32>,
+        dl_dpartials: &Tensor<F>,
+        partial_map: &mut Tensor<F>,
+        h: u32,
+        w: u32,
+        cn: u32,
+        rgb_weight: f32,
+        bg_r: f32,
+        bg_g: f32,
+        bg_b: f32,
+        #[comptime] composite: bool,
+        #[comptime] mask: bool,
+    ) {
+        let c = CUBE_POS_Z;
+        let tile_y0 = CUBE_POS_Y * BLOCK_Y;
+        let tile_x0 = CUBE_POS_X * BLOCK_X;
+        let pix_y = tile_y0 + UNIT_POS_Y;
+        let pix_x = tile_x0 + UNIT_POS_X;
+
+        let mut s_tile = Shared::new_slice((SHARED_Y * SHARED_X * 2) as usize);
+        let mut x_conv = Shared::new_slice((SHARED_Y * BLOCK_X * 5) as usize);
+
+        let bg_c = if composite {
+            if c == 0u32 {
+                F::cast_from(bg_r)
+            } else if c == 1u32 {
+                F::cast_from(bg_g)
+            } else {
+                F::cast_from(bg_b)
+            }
+        } else {
+            F::cast_from(0.0_f32)
+        };
+
+        let thread_rank = UNIT_POS_Y * BLOCK_X + UNIT_POS_X;
+        let threads = BLOCK_X * BLOCK_Y;
+        let tile_size = SHARED_Y * SHARED_X;
+        #[unroll]
+        for s in 0u32..3u32 {
+            let tid = s * threads + thread_rank;
+            if tid < tile_size {
+                let local_y = tid / SHARED_X;
+                let local_x = tid % SHARED_X;
+                let (gy, gx, oob) = coords(tile_y0, tile_x0, local_y, local_x, HALO, h, w);
+                let pv = read_pred::<F>(pred, c, gy, gx, oob, cn, w);
+                let (gt_c, gt_a) = read_gt::<F>(gt_packed, c, gy, gx, oob, w);
+                let gt_eff = if composite {
+                    gt_c + (F::cast_from(1.0_f32) - gt_a) * bg_c
+                } else {
+                    gt_c
+                };
+                let base = ((local_y * SHARED_X + local_x) * 2u32) as usize;
+                s_tile[base] = pv;
+                s_tile[base + 1] = gt_eff;
+            }
+        }
+        sync_cube();
+
+        let lx = UNIT_POS_X + HALO;
+        #[unroll]
+        for pass in 0u32..2u32 {
+            let ly = UNIT_POS_Y + pass * BLOCK_Y;
+            if ly < SHARED_Y {
+                let mut sum_x = F::cast_from(0.0_f32);
+                let mut sum_x2 = F::cast_from(0.0_f32);
+                let mut sum_y = F::cast_from(0.0_f32);
+                let mut sum_y2 = F::cast_from(0.0_f32);
+                let mut sum_xy = F::cast_from(0.0_f32);
+                #[unroll]
+                for d in 1u32..6u32 {
+                    let w_d = gw::<F>(comptime![5u32 - d]);
+                    let il = (ly * SHARED_X + (lx - d)) as usize;
+                    let ir = (ly * SHARED_X + (lx + d)) as usize;
+                    let xl = s_tile[il * 2];
+                    let yl = s_tile[il * 2 + 1];
+                    let xr = s_tile[ir * 2];
+                    let yr = s_tile[ir * 2 + 1];
+                    sum_x += (xl + xr) * w_d;
+                    sum_x2 += (xl * xl + xr * xr) * w_d;
+                    sum_y += (yl + yr) * w_d;
+                    sum_y2 += (yl * yl + yr * yr) * w_d;
+                    sum_xy += (xl * yl + xr * yr) * w_d;
+                }
+                let ic = (ly * SHARED_X + lx) as usize;
+                let xc = s_tile[ic * 2];
+                let yc = s_tile[ic * 2 + 1];
+                let wc = gw::<F>(5u32);
+                sum_x += xc * wc;
+                sum_x2 += xc * xc * wc;
+                sum_y += yc * wc;
+                sum_y2 += yc * yc * wc;
+                sum_xy += xc * yc * wc;
+                let base = ((ly * BLOCK_X + UNIT_POS_X) * 5) as usize;
+                x_conv[base] = sum_x;
+                x_conv[base + 1] = sum_x2;
+                x_conv[base + 2] = sum_y;
+                x_conv[base + 3] = sum_y2;
+                x_conv[base + 4] = sum_xy;
+            }
+        }
+        sync_cube();
+
+        if pix_x < w && pix_y < h {
+            let ly = UNIT_POS_Y + HALO;
+            let lx = UNIT_POS_X;
+            let mut out0 = F::cast_from(0.0_f32);
+            let mut out1 = F::cast_from(0.0_f32);
+            let mut out2 = F::cast_from(0.0_f32);
+            let mut out3 = F::cast_from(0.0_f32);
+            let mut out4 = F::cast_from(0.0_f32);
+            #[unroll]
+            for d in 1u32..6u32 {
+                let w_d = gw::<F>(comptime![5u32 - d]);
+                let bt = (((ly - d) * BLOCK_X + lx) * 5) as usize;
+                let bb = (((ly + d) * BLOCK_X + lx) * 5) as usize;
+                out0 += (x_conv[bt] + x_conv[bb]) * w_d;
+                out1 += (x_conv[bt + 1] + x_conv[bb + 1]) * w_d;
+                out2 += (x_conv[bt + 2] + x_conv[bb + 2]) * w_d;
+                out3 += (x_conv[bt + 3] + x_conv[bb + 3]) * w_d;
+                out4 += (x_conv[bt + 4] + x_conv[bb + 4]) * w_d;
+            }
+            let bc = ((ly * BLOCK_X + lx) * 5) as usize;
+            let wc = gw::<F>(5u32);
+            out0 += x_conv[bc] * wc;
+            out1 += x_conv[bc + 1] * wc;
+            out2 += x_conv[bc + 2] * wc;
+            out3 += x_conv[bc + 3] * wc;
+            out4 += x_conv[bc + 4] * wc;
+
+            let zero = F::cast_from(0.0_f32);
+            let two = F::cast_from(2.0_f32);
+            let mu1 = out0;
+            let mu2 = out2;
+            let mu1_sq = mu1 * mu1;
+            let mu2_sq = mu2 * mu2;
+            let sigma1_sq = F::max(zero, out1 - mu1_sq);
+            let sigma2_sq = F::max(zero, out3 - mu2_sq);
+            let sigma12 = out4 - mu1 * mu2;
+            let a = mu1_sq + mu2_sq + F::new(C1);
+            let b = sigma1_sq + sigma2_sq + F::new(C2);
+            let c_top = two * mu1 * mu2 + F::new(C1);
+            let d_top = two * sigma12 + F::new(C2);
+            let inv_b = F::cast_from(1.0_f32) / b;
+            let inv_ab = F::cast_from(1.0_f32) / (a * b);
+            let cd = c_top * d_top * inv_ab;
+            let clamped = cd < F::cast_from(-1.0_f32) || cd > F::cast_from(1.0_f32);
+
+            let dmu1 = if clamped {
+                zero
+            } else {
+                two * inv_ab * (mu2 * (d_top - c_top) - mu1 * cd * (b - a))
+            };
+            let dsigma1 = if clamped { zero } else { -cd * inv_b };
+            let dsigma12 = if clamped { zero } else { two * c_top * inv_ab };
+
+            let mut chain =
+                chain_at::<F>(dl_dpartials, c, pix_y, pix_x, h, w, F::cast_from(rgb_weight));
+            if mask {
+                let (_unused, gt_a) = read_gt::<F>(gt_packed, c, pix_y, pix_x, false, w);
+                chain = chain * gt_a;
+            }
+            let plane = h * w;
+            let at = pix_y * w + pix_x;
+            partial_map[((c * 3u32) * plane + at) as usize] = dmu1 * chain;
+            partial_map[((c * 3u32 + 1u32) * plane + at) as usize] = dsigma1 * chain;
+            partial_map[((c * 3u32 + 2u32) * plane + at) as usize] = dsigma12 * chain;
+        }
+    }
+
+    /// Backward, pass B (H-Spatial): blur pass A's partials once more and
+    /// combine them with the L1 term into `dL/dpred`. 16x16 tiles, HALO 5.
+    /// The `c == 3` plane is the alpha channel, handled as in
+    /// `image_loss_backward_kernel`.
+    #[allow(clippy::assign_op_pattern, clippy::fn_params_excessive_bools)]
+    #[cube(launch)]
+    pub fn ssim_grad_kernel<F: Float>(
+        pred: &Tensor<F>,
+        gt_packed: &Tensor<u32>,
+        dl_dpartials: &Tensor<F>,
+        partial_map: &Tensor<F>,
+        dl_dpred: &mut Tensor<F>,
+        h: u32,
+        w: u32,
+        cn: u32,
+        l1_weight: f32,
+        ssim_weight: f32,
+        rgb_weight: f32,
+        alpha_weight: f32,
+        bg_r: f32,
+        bg_g: f32,
+        bg_b: f32,
+        #[comptime] composite: bool,
+        #[comptime] mask: bool,
+        #[comptime] alpha_match: bool,
+    ) {
+        let c = CUBE_POS_Z;
+        let tile_y0 = CUBE_POS_Y * BLOCK_Y;
+        let tile_x0 = CUBE_POS_X * BLOCK_X;
+        let pix_y = tile_y0 + UNIT_POS_Y;
+        let pix_x = tile_x0 + UNIT_POS_X;
+
+        if c == 3u32 {
+            if pix_x < w && pix_y < h {
+                let idx = ((pix_y * w + pix_x) * cn + 3u32) as usize;
+                let mut g = F::cast_from(0.0_f32);
+                if alpha_match {
+                    let (_, gt_a) = read_gt::<F>(gt_packed, 0u32, pix_y, pix_x, false, w);
+                    let diff = pred[idx] - gt_a;
+                    let zero = F::cast_from(0.0_f32);
+                    let sign = if diff > zero {
+                        F::cast_from(1.0_f32)
+                    } else if diff < zero {
+                        F::cast_from(-1.0_f32)
+                    } else {
+                        zero
+                    };
+                    let mut chain = chain_at::<F>(
+                        dl_dpartials,
+                        3u32,
+                        pix_y,
+                        pix_x,
+                        h,
+                        w,
+                        F::cast_from(alpha_weight),
+                    );
+                    if mask {
+                        chain = chain * gt_a;
+                    }
+                    g = sign * chain;
+                }
+                dl_dpred[idx] = g;
+            }
+            terminate!();
+        }
+
+        let mut s_p = Shared::new_slice((SHARED_Y * SHARED_X * 3) as usize);
+        let mut h_p = Shared::new_slice((SHARED_Y * BLOCK_X * 3) as usize);
+
+        let thread_rank = UNIT_POS_Y * BLOCK_X + UNIT_POS_X;
+        let threads = BLOCK_X * BLOCK_Y;
+        let tile_size = SHARED_Y * SHARED_X;
+        let plane = h * w;
+        #[unroll]
+        for s in 0u32..3u32 {
+            let tid = s * threads + thread_rank;
+            if tid < tile_size {
+                let local_y = tid / SHARED_X;
+                let local_x = tid % SHARED_X;
+                let (gy, gx, oob) = coords(tile_y0, tile_x0, local_y, local_x, HALO, h, w);
+                let at = gy * w + gx;
+                let zero = F::cast_from(0.0_f32);
+                let v0 = partial_map[((c * 3u32) * plane + at) as usize];
+                let v1 = partial_map[((c * 3u32 + 1u32) * plane + at) as usize];
+                let v2 = partial_map[((c * 3u32 + 2u32) * plane + at) as usize];
+                let base = ((local_y * SHARED_X + local_x) * 3u32) as usize;
+                s_p[base] = select(oob, zero, v0);
+                s_p[base + 1] = select(oob, zero, v1);
+                s_p[base + 2] = select(oob, zero, v2);
+            }
+        }
+        sync_cube();
+
+        let lx_b = UNIT_POS_X + HALO;
+        #[unroll]
+        for pass in 0u32..2u32 {
+            let ly_b = UNIT_POS_Y + pass * BLOCK_Y;
+            if ly_b < SHARED_Y {
+                let mut a0 = F::cast_from(0.0_f32);
+                let mut a1 = F::cast_from(0.0_f32);
+                let mut a2 = F::cast_from(0.0_f32);
+                #[unroll]
+                for d in 1u32..6u32 {
+                    let w_d = gw::<F>(comptime![5u32 - d]);
+                    let il = ((ly_b * SHARED_X + (lx_b - d)) * 3u32) as usize;
+                    let ir = ((ly_b * SHARED_X + (lx_b + d)) * 3u32) as usize;
+                    a0 += (s_p[il] + s_p[ir]) * w_d;
+                    a1 += (s_p[il + 1] + s_p[ir + 1]) * w_d;
+                    a2 += (s_p[il + 2] + s_p[ir + 2]) * w_d;
+                }
+                let ic = ((ly_b * SHARED_X + lx_b) * 3u32) as usize;
+                let wc = gw::<F>(5u32);
+                a0 += s_p[ic] * wc;
+                a1 += s_p[ic + 1] * wc;
+                a2 += s_p[ic + 2] * wc;
+                let base = ((ly_b * BLOCK_X + UNIT_POS_X) * 3u32) as usize;
+                h_p[base] = a0;
+                h_p[base + 1] = a1;
+                h_p[base + 2] = a2;
+            }
+        }
+        sync_cube();
+
+        if pix_x < w && pix_y < h {
+            let bg_c = if composite {
+                if c == 0u32 {
+                    F::cast_from(bg_r)
+                } else if c == 1u32 {
+                    F::cast_from(bg_g)
+                } else {
+                    F::cast_from(bg_b)
+                }
+            } else {
+                F::cast_from(0.0_f32)
+            };
+            let ly = UNIT_POS_Y + HALO;
+            let lx = UNIT_POS_X;
+            let mut s0 = F::cast_from(0.0_f32);
+            let mut s1 = F::cast_from(0.0_f32);
+            let mut s2 = F::cast_from(0.0_f32);
+            #[unroll]
+            for d in 1u32..6u32 {
+                let w_d = gw::<F>(comptime![5u32 - d]);
+                let bt = (((ly - d) * BLOCK_X + lx) * 3u32) as usize;
+                let bb = (((ly + d) * BLOCK_X + lx) * 3u32) as usize;
+                s0 += (h_p[bt] + h_p[bb]) * w_d;
+                s1 += (h_p[bt + 1] + h_p[bb + 1]) * w_d;
+                s2 += (h_p[bt + 2] + h_p[bb + 2]) * w_d;
+            }
+            let bc = ((ly * BLOCK_X + lx) * 3u32) as usize;
+            let wc = gw::<F>(5u32);
+            s0 += h_p[bc] * wc;
+            s1 += h_p[bc + 1] * wc;
+            s2 += h_p[bc + 2] * wc;
+
+            let pix_idx = ((pix_y * w + pix_x) * cn + c) as usize;
+            let p1 = pred[pix_idx];
+            let (gt_c, gt_a) = read_gt::<F>(gt_packed, c, pix_y, pix_x, false, w);
+            let gt_eff = if composite {
+                gt_c + (F::cast_from(1.0_f32) - gt_a) * bg_c
+            } else {
+                gt_c
+            };
+            let ssim_grad = s0 + (F::cast_from(2.0_f32) * p1) * s1 + gt_eff * s2;
+            let diff = p1 - gt_eff;
+            let zero = F::cast_from(0.0_f32);
+            let l1_sign = if diff > zero {
+                F::cast_from(1.0_f32)
+            } else if diff < zero {
+                F::cast_from(-1.0_f32)
+            } else {
+                zero
+            };
+            let mut chain_centre = chain_at::<F>(
+                dl_dpartials,
+                c,
+                pix_y,
+                pix_x,
+                h,
+                w,
+                F::cast_from(rgb_weight),
+            );
+            if mask {
+                chain_centre = chain_centre * gt_a;
+            }
+            dl_dpred[pix_idx] = F::cast_from(ssim_weight) * ssim_grad
+                + F::cast_from(l1_weight) * l1_sign * chain_centre;
+        }
+    }
+
     /// Decode `gt_packed` to `[H, W, 3]` f32 RGB. Comptime `composite` gates
     /// the `gt + (1 - gt.a) * bg` math; callers pass false when the source
     /// has no real alpha or when `bg == 0`. Used by the LPIPS path.
@@ -993,6 +1362,22 @@ fn launch_image_forward(
     if reduce { partials } else { map }
 }
 
+static LEGACY_BACKWARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Use the original single-pass backward kernel instead of the two-pass one
+/// (H-Spatial). For A/B tests and timing only; `HS_LOSS_BWD=legacy` also
+/// selects it.
+#[doc(hidden)]
+pub fn set_legacy_backward(on: bool) {
+    LEGACY_BACKWARD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn legacy_backward() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    LEGACY_BACKWARD.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("HS_LOSS_BWD").is_ok_and(|v| v == "legacy"))
+}
+
 fn launch_image_backward(
     pred: CubeTensor,
     gt_packed: CubeTensor,
@@ -1026,6 +1411,54 @@ fn launch_image_backward(
         DType::F32,
     );
     let client = pred.client.clone();
+
+    if !legacy_backward() {
+        // Two passes (H-Spatial): SSIM partials once per pixel, then one blur.
+        let plane = h as usize * w as usize;
+        let partial_map = create_tensor([9 * plane], &pred.device, DType::F32);
+        kernels::ssim_partials_kernel::launch::<f32>(
+            &client,
+            cube_count_3d(3, h, w),
+            CubeDim::new_2d(kernels::BLOCK_X, kernels::BLOCK_Y),
+            pred.clone().into_tensor_arg(),
+            gt_packed.clone().into_tensor_arg(),
+            dl_dpartials.clone().into_tensor_arg(),
+            partial_map.clone().into_tensor_arg(),
+            h,
+            w,
+            cn,
+            rgb_weight,
+            bg.x,
+            bg.y,
+            bg.z,
+            composite,
+            cfg.mask,
+        );
+        kernels::ssim_grad_kernel::launch::<f32>(
+            &client,
+            cube_count_3d(cn, h, w),
+            CubeDim::new_2d(kernels::BLOCK_X, kernels::BLOCK_Y),
+            pred.into_tensor_arg(),
+            gt_packed.into_tensor_arg(),
+            dl_dpartials.into_tensor_arg(),
+            partial_map.into_tensor_arg(),
+            dl_dpred.clone().into_tensor_arg(),
+            h,
+            w,
+            cn,
+            cfg.l1_weight,
+            cfg.ssim_weight,
+            rgb_weight,
+            alpha_weight,
+            bg.x,
+            bg.y,
+            bg.z,
+            composite,
+            cfg.mask,
+            alpha_match,
+        );
+        return dl_dpred;
+    }
 
     kernels::image_loss_backward_kernel::launch::<f32>(
         &client,

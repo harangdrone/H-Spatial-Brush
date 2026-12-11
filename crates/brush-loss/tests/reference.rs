@@ -298,3 +298,72 @@ async fn partials_gradient_matches_finite_difference() {
         failed.join("\n  ")
     );
 }
+
+/// H-Spatial: the two-pass backward gives the same `dL/dpred` as the original
+/// single-pass kernel, for odd image sizes, per-tile upstream weights, 3 and 4
+/// channels, masking and background compositing.
+#[wasm_bindgen_test(unsupported = tokio::test)]
+async fn two_pass_backward_matches_legacy() {
+    let device =
+        burn::tensor::Device::from(brush_cube::test_helpers::test_device().await).autodiff();
+    let cases = [
+        (37usize, 53usize, 3usize, false, None, 0.0f32),
+        (64, 48, 3, false, None, 0.0),
+        (29, 71, 4, true, Some(glam::Vec3::new(0.2, 0.5, 0.9)), 0.3),
+        (40, 40, 4, false, Some(glam::Vec3::new(1.0, 0.0, 0.3)), 0.0),
+    ];
+    for (h, w, ch, mask, bg, alpha_weight) in cases {
+        let bytes_a = make_pattern(h, w, 5, 1);
+        // A smooth GT so SSIM sits away from its clamp.
+        let bytes_b: Vec<u8> = (0..h * w * 4)
+            .map(|i| {
+                let p = i / 4;
+                let (y, x) = ((p / w) as f32, (p % w) as f32);
+                (128.0 + 100.0 * ((x * 0.3 + (i % 4) as f32).sin() * (y * 0.2).cos())) as u8
+            })
+            .collect();
+        let vals: Vec<f32> = bytes_a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| p[..ch].iter().map(|&b| b as f32 / 255.0).collect::<Vec<_>>())
+            .collect();
+        let cfg = ImageLossConfig {
+            l1_weight: 0.8,
+            ssim_weight: -0.2,
+            composite_bg: bg,
+            mask,
+            alpha_weight,
+        };
+        let mut grads_out = Vec::new();
+        for legacy in [true, false] {
+            brush_loss::set_legacy_backward(legacy);
+            let pred = Tensor::<1>::from_floats(vals.as_slice(), &device)
+                .reshape([h, w, ch])
+                .require_grad();
+            let gt = gt_packed_from_bytes(&bytes_b, h, w, &device);
+            let partials = image_loss_partials(pred.clone(), gt, cfg);
+            let [planes, tiles] = partials.dims();
+            let weights: Vec<f32> = (0..planes * tiles)
+                .map(|i| 0.5 + ((i * 37) % 11) as f32 / 10.0)
+                .collect();
+            let weights =
+                Tensor::<1>::from_floats(weights.as_slice(), &device).reshape([planes, tiles]);
+            let grads = (partials * weights).sum().backward();
+            grads_out.push(to_vec(pred.grad(&grads).expect("grad")).await);
+        }
+        brush_loss::set_legacy_backward(false);
+        let (old, new) = (&grads_out[0], &grads_out[1]);
+        let scale = old.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+        let max_diff = old
+            .iter()
+            .zip(new)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(scale > 0.0, "case {h}x{w}x{ch}: zero gradient");
+        assert!(
+            max_diff <= scale * 1e-5,
+            "case {h}x{w}x{ch} mask={mask}: max diff {max_diff} vs scale {scale}"
+        );
+    }
+}
