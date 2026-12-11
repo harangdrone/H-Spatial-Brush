@@ -232,7 +232,11 @@ impl SplatTrainer {
                 eye[v * 12 + 5] = 1.0;
                 eye[v * 12 + 10] = 1.0;
             }
-            let device = if self.device.is_autodiff() { self.device.clone() } else { self.device.clone().autodiff() };
+            let device = if self.device.is_autodiff() {
+                self.device.clone()
+            } else {
+                self.device.clone().autodiff()
+            };
             let t = Tensor::<3>::from_data(TensorData::new(eye, [n, 3, 4]), &device);
             let iters = self.config.total_train_iters.max(1) as f64;
             let decay = if self.config.lr_exposure > 0.0 && self.config.lr_exposure_end > 0.0 {
@@ -408,15 +412,13 @@ impl SplatTrainer {
                 let vis: Tensor<1> = Tensor::from_inner(visible.clone());
                 let n_vis = diff_out.num_visible.max(1) as f32;
                 if opacity_reg > 0.0 {
-                    loss = loss
-                        + (splats.opacities() * vis.clone()).sum() * (opacity_reg / n_vis);
+                    loss = loss + (splats.opacities() * vis.clone()).sum() * (opacity_reg / n_vis);
                 }
                 if scale_reg > 0.0 {
                     let n = splats.num_splats() as i32;
                     let size = splats.scales().mean_dim(1).reshape([n]);
-                    loss = loss
-                        + (size * vis).sum()
-                            * (scale_reg / (n_vis * median_scale.max(1e-6)));
+                    loss =
+                        loss + (size * vis).sum() * (scale_reg / (n_vis * median_scale.max(1e-6)));
                 }
             }
 
@@ -436,11 +438,21 @@ impl SplatTrainer {
             if crate::prof::active() && std::env::var("HS_LOSS_AB").is_ok() {
                 brush_loss::set_legacy_backward(ab_legacy);
             }
+            let mut bwd_label = if ab_legacy {
+                "backward_old"
+            } else {
+                "backward"
+            };
+            // HS_RBWD_AB=1: alternate the rasterize-backward kernels step by step.
+            if crate::prof::active() && std::env::var("HS_RBWD_AB").is_ok() {
+                let legacy = !self.step_count.is_multiple_of(2);
+                brush_render::bwd::set_legacy_rasterize_backward(legacy);
+                if legacy {
+                    bwd_label = "backward_rbwd_old";
+                }
+            }
             let mut grads = splats.bwd_validate(loss).await;
-            crate::prof::mark(
-                &device,
-                if ab_legacy { "backward_old" } else { "backward" },
-            );
+            crate::prof::mark(&device, bwd_label);
 
             let refine_weight = refine_weight_holder
                 .grad_remove(&mut grads)

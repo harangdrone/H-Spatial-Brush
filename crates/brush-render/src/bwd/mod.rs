@@ -9,3 +9,18 @@ mod kernels;
 mod render_bwd;
 
 pub use burn_glue::{SplatOutputDiff, render_splats, render_splats_with_pass};
+
+// Rasterize backward kernel choice: the strip-parallel kernel by default,
+// the single-group kernel with `HS_RBWD=legacy` or `set_legacy_rasterize_backward`.
+static LEGACY_RBWD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn set_legacy_rasterize_backward(on: bool) {
+    LEGACY_RBWD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn legacy_rasterize_backward() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    LEGACY_RBWD.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("HS_RBWD").is_ok_and(|v| v == "legacy"))
+}

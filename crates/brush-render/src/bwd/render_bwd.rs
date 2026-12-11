@@ -61,40 +61,81 @@ impl SplatBwdOps for CubeBackend {
             background.z,
         );
 
-        tracing::trace_span!("RasterizeBackwards").in_scope(|| {
-            use kernels::rasterize_backwards::{
-                CasAtomicAdd, HfAtomicAdd, rasterize_backwards_kernel,
-            };
-            if hard_floats {
-                rasterize_backwards_kernel::launch::<HfAtomicAdd>(
-                    &client,
-                    cube_count,
-                    cube_dim,
-                    compact_gid_from_isect.into_tensor_arg(),
-                    tile_offsets.into_tensor_arg(),
-                    projected_splats.into_tensor_arg(),
-                    out_img.into_tensor_arg(),
-                    v_output.into_tensor_arg(),
-                    v_combined.clone().into_tensor_arg(),
-                    uniforms,
-                    smooth_cutoff,
-                );
-            } else {
-                rasterize_backwards_kernel::launch::<CasAtomicAdd>(
-                    &client,
-                    cube_count,
-                    cube_dim,
-                    compact_gid_from_isect.into_tensor_arg(),
-                    tile_offsets.into_tensor_arg(),
-                    projected_splats.into_tensor_arg(),
-                    out_img.into_tensor_arg(),
-                    v_output.into_tensor_arg(),
-                    v_combined.clone().into_tensor_arg(),
-                    uniforms,
-                    smooth_cutoff,
-                );
-            }
-        });
+        if crate::bwd::legacy_rasterize_backward() {
+            tracing::trace_span!("RasterizeBackwards").in_scope(|| {
+                use kernels::rasterize_backwards::{
+                    CasAtomicAdd, HfAtomicAdd, rasterize_backwards_kernel,
+                };
+                if hard_floats {
+                    rasterize_backwards_kernel::launch::<HfAtomicAdd>(
+                        &client,
+                        cube_count,
+                        cube_dim,
+                        compact_gid_from_isect.into_tensor_arg(),
+                        tile_offsets.into_tensor_arg(),
+                        projected_splats.into_tensor_arg(),
+                        out_img.into_tensor_arg(),
+                        v_output.into_tensor_arg(),
+                        v_combined.clone().into_tensor_arg(),
+                        uniforms,
+                        smooth_cutoff,
+                    );
+                } else {
+                    rasterize_backwards_kernel::launch::<CasAtomicAdd>(
+                        &client,
+                        cube_count,
+                        cube_dim,
+                        compact_gid_from_isect.into_tensor_arg(),
+                        tile_offsets.into_tensor_arg(),
+                        projected_splats.into_tensor_arg(),
+                        out_img.into_tensor_arg(),
+                        v_output.into_tensor_arg(),
+                        v_combined.clone().into_tensor_arg(),
+                        uniforms,
+                        smooth_cutoff,
+                    );
+                }
+            });
+        } else {
+            let groups = kernels::rasterize_backwards::STRIP_GROUPS;
+            let cube_dim = CubeDim::new_1d(kernels::rasterize_backwards::SPLAT_BATCH * groups);
+            tracing::trace_span!("RasterizeBackwards").in_scope(|| {
+                use kernels::rasterize_backwards::{
+                    CasAtomicAdd, HfAtomicAdd, rasterize_backwards_strips_kernel,
+                };
+                if hard_floats {
+                    rasterize_backwards_strips_kernel::launch::<HfAtomicAdd>(
+                        &client,
+                        cube_count,
+                        cube_dim,
+                        compact_gid_from_isect.into_tensor_arg(),
+                        tile_offsets.into_tensor_arg(),
+                        projected_splats.into_tensor_arg(),
+                        out_img.into_tensor_arg(),
+                        v_output.into_tensor_arg(),
+                        v_combined.clone().into_tensor_arg(),
+                        uniforms,
+                        smooth_cutoff,
+                        groups,
+                    );
+                } else {
+                    rasterize_backwards_strips_kernel::launch::<CasAtomicAdd>(
+                        &client,
+                        cube_count,
+                        cube_dim,
+                        compact_gid_from_isect.into_tensor_arg(),
+                        tile_offsets.into_tensor_arg(),
+                        projected_splats.into_tensor_arg(),
+                        out_img.into_tensor_arg(),
+                        v_output.into_tensor_arg(),
+                        v_combined.clone().into_tensor_arg(),
+                        uniforms,
+                        smooth_cutoff,
+                        groups,
+                    );
+                }
+            });
+        }
 
         v_combined
     }
