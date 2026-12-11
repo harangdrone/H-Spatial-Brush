@@ -11,6 +11,20 @@ pub fn set_legacy_adam(on: bool) {
     LEGACY_ADAM.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static BF16_MOMENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep Adam moments as bf16 pairs packed into f32 slots (stochastic
+/// rounding) to roughly halve optimizer memory. Also `HS_ADAM_MOMENTS=bf16`.
+pub fn set_bf16_moments(on: bool) {
+    BF16_MOMENTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn bf16_moments() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    BF16_MOMENTS.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("HS_ADAM_MOMENTS").is_ok_and(|v| v == "bf16"))
+}
+
 fn legacy_adam() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     LEGACY_ADAM.load(std::sync::atomic::Ordering::Relaxed)
@@ -42,6 +56,9 @@ pub(crate) struct MomentumState<const D: usize> {
     pub moment_1: Tensor<D>,
     pub moment_2: Tensor<D>,
     pub time: usize,
+    /// Moments are bf16 pairs packed in f32 slots (see `adam_step_bf16`);
+    /// the reduced `moment_2` stays f32. Only the kernel path reads them.
+    pub packed: bool,
 }
 
 /// Per-parameter optimizer state.
@@ -102,7 +119,8 @@ impl AdamScaled {
         grad_sq_mean: Option<Tensor<D>>,
         state: &mut AdamState<D>,
     ) -> Tensor<D> {
-        if state.momentum.is_some() && !legacy_adam() {
+        let packed = state.momentum.as_ref().is_some_and(|m| m.packed);
+        if packed || (state.momentum.is_some() && !legacy_adam()) {
             return self.step_kernel(lr, tensor, grad, grad_sq_mean, state);
         }
         self.step_burn(lr, tensor, grad, grad_sq_mean, state)
@@ -144,6 +162,18 @@ impl AdamScaled {
         grad_sq_mean: Option<Tensor<D>>,
         state: &mut AdamState<D>,
     ) -> Tensor<D> {
+        self.step_kernel_with(lr, tensor, grad, grad_sq_mean, state, bf16_moments())
+    }
+
+    fn step_kernel_with<const D: usize>(
+        &self,
+        lr: f64,
+        tensor: Tensor<D>,
+        grad: &Tensor<D>,
+        grad_sq_mean: Option<Tensor<D>>,
+        state: &mut AdamState<D>,
+        want_bf16: bool,
+    ) -> Tensor<D> {
         let momentum = state.momentum.take().expect("momentum");
         let dims = tensor.dims();
         let cols: usize = dims[1..].iter().product();
@@ -163,7 +193,15 @@ impl AdamScaled {
             }
             None => (grad.clone(), false),
         };
-        let out = <burn::backend::Dispatch as AdamOps>::adam_step(
+        // Packing needs an even element count per row; 1-D params (opacity)
+        // stay f32 — they are a small share of the state.
+        let pack = momentum.packed || (want_bf16 && D > 1 && cols.is_multiple_of(2));
+        let op = if pack {
+            <burn::backend::Dispatch as AdamOps>::adam_step_bf16
+        } else {
+            <burn::backend::Dispatch as AdamOps>::adam_step
+        };
+        let out = op(
             tensor.into_dispatch(),
             grad.clone().into_dispatch(),
             momentum.moment_1.into_dispatch(),
@@ -171,6 +209,8 @@ impl AdamScaled {
             grad_sq.into_dispatch(),
             scale.into_dispatch(),
             AdamScalars {
+                seed: (time as u32).wrapping_mul(0x9E37_79B9) ^ (cols as u32),
+                in_full: !momentum.packed,
                 beta_1: self.beta_1,
                 beta_2: self.beta_2,
                 epsilon: self.epsilon,
@@ -186,6 +226,7 @@ impl AdamScaled {
             moment_1: Tensor::from_dispatch(out.moment_1),
             moment_2: Tensor::from_dispatch(out.moment_2),
             time,
+            packed: pack,
         });
         Tensor::from_dispatch(out.param)
     }
@@ -229,6 +270,7 @@ impl AdamScaled {
                 moment_1,
                 moment_2,
                 time: 1,
+                packed: false,
             }
         };
 
@@ -315,6 +357,82 @@ mod tests {
             d < 1e-6 && d1 < 1e-6 && d2 < 1e-6,
             "{shape:?}: {d:e} {d1:e} {d2:e}"
         );
+    }
+
+    async fn unpack(t: Tensor<2>) -> Vec<f32> {
+        let v = t
+            .into_data_async()
+            .await
+            .expect("t")
+            .try_to_vec::<f32>()
+            .expect("t");
+        v.iter()
+            .flat_map(|w| {
+                let b = w.to_bits();
+                [f32::from_bits(b << 16), f32::from_bits(b & 0xFFFF_0000)]
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn bf16_moments_track_f32() {
+        let device = burn::tensor::Device::from(brush_cube::test_helpers::test_device().await);
+        let shape = [4001, 10];
+        let adam = AdamScaled::new(1e-15);
+        let mut sa = AdamState::<2>::new(None, false);
+        let mut sb = AdamState::<2>::new(None, false);
+        let mut pa = Tensor::<2>::random(shape, Distribution::Normal(0.0, 1.0), &device);
+        let mut pb = pa.clone();
+        for step in 0..20 {
+            let g = Tensor::<2>::random(shape, Distribution::Normal(0.0, 0.01), &device);
+            pa = if step == 0 {
+                adam.step_burn(0.01, pa, &g, None, &mut sa)
+            } else {
+                adam.step_kernel_with(0.01, pa, &g, None, &mut sa, false)
+            };
+            pb = if step == 0 {
+                adam.step_burn(0.01, pb, &g, None, &mut sb)
+            } else {
+                adam.step_kernel_with(0.01, pb, &g, None, &mut sb, true)
+            };
+        }
+        let mb = sb.momentum.expect("b");
+        assert!(mb.packed);
+        assert_eq!(mb.moment_1.dims(), [4001, 5]);
+        let ma = sa.momentum.expect("a");
+        let m1a = ma
+            .moment_1
+            .into_data_async()
+            .await
+            .expect("m")
+            .try_to_vec::<f32>()
+            .expect("m");
+        let m1b = unpack(mb.moment_1).await;
+        let m2a = ma
+            .moment_2
+            .into_data_async()
+            .await
+            .expect("m")
+            .try_to_vec::<f32>()
+            .expect("m");
+        let m2b = unpack(mb.moment_2).await;
+        for (a, b, name) in [(&m1a, &m1b, "m1"), (&m2a, &m2b, "m2")] {
+            let scale = a.iter().map(|x| x.abs()).sum::<f32>() / a.len() as f32;
+            let bias = a.iter().zip(b.iter()).map(|(x, y)| y - x).sum::<f32>() / a.len() as f32;
+            let worst = a
+                .iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0f32, f32::max)
+                / scale;
+            assert!(
+                bias.abs() < 2e-3 * scale,
+                "{name} bias {bias:e} vs {scale:e}"
+            );
+            assert!(worst < 0.15, "{name} worst {worst:e}");
+        }
+        let d = max_rel_diff(pa, pb).await;
+        assert!(d < 1e-3, "param rel diff {d:e}");
     }
 
     #[tokio::test]

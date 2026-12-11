@@ -9,7 +9,7 @@ pub mod train;
 
 mod adam_kernel;
 mod adam_scaled;
-pub use adam_scaled::set_legacy_adam;
+pub use adam_scaled::{set_bf16_moments, set_legacy_adam};
 mod multinomial;
 mod quat_vec;
 mod stats;
