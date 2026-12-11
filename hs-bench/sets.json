@@ -1,0 +1,5 @@
+{
+ "std113": {"about": "113 drone photos, standard test set 1", "novel": {"shift": [5, -8, 0], "yaw": 10}},
+ "cafe132": {"about": "132 DJI Mini 4 Pro photos 4032x3024, standard test set 2", "novel": {"shift": [5, -8, 0], "yaw": 10}},
+ "bridge621": {"about": "621 drone photos of a river bridge (Windows / 12 GB GPU or more)", "novel": {"shift": [10, -15, 0], "yaw": 10}}
+}
