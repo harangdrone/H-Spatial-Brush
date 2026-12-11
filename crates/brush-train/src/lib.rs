@@ -7,7 +7,9 @@ pub mod msg;
 pub mod prof;
 pub mod train;
 
+mod adam_kernel;
 mod adam_scaled;
+pub use adam_scaled::set_legacy_adam;
 mod multinomial;
 mod quat_vec;
 mod stats;

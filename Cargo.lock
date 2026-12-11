@@ -1409,6 +1409,7 @@ dependencies = [
  "brush-render",
  "brush-serde",
  "burn",
+ "burn-cubecl",
  "clap",
  "getrandom 0.4.3",
  "glam",

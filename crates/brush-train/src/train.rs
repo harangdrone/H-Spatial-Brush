@@ -528,6 +528,16 @@ impl SplatTrainer {
 
         optimizer.transforms.scaling = Some(lr_scaling);
 
+        // HS_ADAM_AB=1: alternate the Adam paths step by step.
+        let mut opt_label = "optimizer";
+        if crate::prof::active() && std::env::var("HS_ADAM_AB").is_ok() {
+            let legacy = !self.step_count.is_multiple_of(2);
+            crate::adam_scaled::set_legacy_adam(legacy);
+            if legacy {
+                opt_label = "optimizer_old";
+            }
+        }
+
         splats = trace_span!("Optimizer step").in_scope(|| {
             splats.transforms = trace_span!("Transforms step").in_scope(|| {
                 step_param(
@@ -561,7 +571,7 @@ impl SplatTrainer {
             });
             splats
         });
-        crate::prof::mark(&device, "optimizer");
+        crate::prof::mark(&device, opt_label);
 
         trace_span!("Housekeeping").in_scope(|| {
             // Refine state accumulates on the inner (non-autodiff) device.
