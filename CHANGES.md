@@ -12,6 +12,8 @@ Everything in dev.3, plus:
   Modified files: `crates/brush-train/src/adam_kernel.rs`, `crates/brush-train/src/adam_scaled.rs`.
 - **Faster training steps** (speed, same results): the SSIM loss backward runs in two passes; the rasterize backward kernel walks each tile in two pixel strips; each Adam step is one custom kernel; the SH gradient mean square comes out of the project backward kernel. 7000 steps on 113 photos: about 0.185 → 0.12–0.145 s per step. The old paths stay behind `HS_RBWD=legacy` and `HS_ADAM=legacy` for comparison.
   Modified files: `crates/brush-loss/src/lib.rs`, `crates/brush-render/src/bwd/`, `crates/brush-train/src/`.
+- **Growth budget** (option, off by default): `--growth-budget` grows the splat count on a schedule up to `--max-splats`, reached at 90% of the growth window, instead of growing only splats above the gradient threshold. Extra splats are picked by refine weight among visible splats, at most doubling per refine (after Taming 3DGS, Mallick et al. 2024, and 3DGS-MCMC, Kheradmand et al. 2024). M1 Pro, 7000 steps, quick profile: 113 photos with cap 2.2 M: 1.57 → 2.20 M splats, PSNR 27.61 → 27.74, 0.116 → 0.139 s/step, peak 6.1 → 7.7 GB; 132 photos with cap 3.4 M: 2.46 → 3.40 M splats, PSNR 24.04 → 24.22, 0.154 → 0.206 s/step, peak 8.0 → 10.1 GB. Run-to-run PSNR noise is about 0.1–0.2 dB.
+  Modified files: `crates/brush-train/src/config.rs`, `crates/brush-train/src/train.rs`.
 
 ## hs-v1.0.0-dev.3
 

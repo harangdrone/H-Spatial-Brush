@@ -34,6 +34,9 @@ const MIN_OPACITY: f32 = 1.0 / 255.0;
 /// being recomputed and is held frozen (still applied), so splats settle
 /// against a fixed target instead of chasing a moving floor.
 const MIN_SCALE_FREEZE_FRAC: f32 = 0.9;
+/// Fraction of the growth window after which `growth_budget` targets the full
+/// `max_splats` budget; the rest of the window only replaces pruned splats.
+const GROWTH_BUDGET_FULL_FRAC: f32 = 0.9;
 
 /// The three per-parameter Adam states of a [`Splats`] module, owned directly
 /// so the trainer can update LR scaling every step and surgically edit the
@@ -77,6 +80,9 @@ pub struct SplatTrainer {
     lr_scaling_fixed: Tensor<2>,
     lr_mean_columns: Tensor<2>,
     refine_record: Option<RefineRecord>,
+    /// Splat count at the first refine of the growth window, the start of the
+    /// `growth_budget` schedule.
+    growth_budget_base: Option<u32>,
     optim: Option<SplatOptim>,
     ssim_enabled: bool,
     bounds: BoundingBox,
@@ -202,6 +208,7 @@ impl SplatTrainer {
             lr_mean_columns,
             optim: None,
             refine_record: None,
+            growth_budget_base: None,
             ssim_enabled,
             bounds,
             step_count: 0,
@@ -796,6 +803,42 @@ impl SplatTrainer {
                     .expect("Failed to read weights");
                 let growth_inds = multinomial_sample(&mut self.rng, &weights, grow_count);
                 split_inds.extend(growth_inds);
+            }
+        }
+
+        if self.config.growth_budget
+            && iter >= self.config.growth_start_iter
+            && iter < self.config.growth_stop_iter
+        {
+            let cap = self.config.max_splats;
+            let cur = splats.num_splats() + split_inds.len() as u32;
+            let base = *self.growth_budget_base.get_or_insert(cur.min(cap));
+            let span = (self.config.growth_stop_iter - self.config.growth_start_iter).max(1);
+            let t = ((iter - self.config.growth_start_iter) as f32
+                / (span as f32 * GROWTH_BUDGET_FULL_FRAC))
+                .clamp(0.0, 1.0);
+            let target = base as f64 + cap.saturating_sub(base) as f64 * t as f64;
+            // At most double per refine, so a tiny start cannot jump to the cap
+            // in one go before the new splats have been optimized at all.
+            let deficit = (target as u32).saturating_sub(cur).min(cur.max(1));
+            if deficit > 0 {
+                let mut weights = (refiner.refine_weight_norm.clone() * refiner.vis_mask().float())
+                    .into_data_async()
+                    .await
+                    .expect("Failed to get weights")
+                    .try_into_vec::<f32>()
+                    .expect("Failed to read weights");
+                for &i in &split_inds {
+                    weights[i as usize] = 0.0;
+                }
+                let positive = weights
+                    .iter()
+                    .filter(|w| w.is_finite() && **w > 0.0)
+                    .count() as u32;
+                let n = deficit.min(positive);
+                if n > 0 {
+                    split_inds.extend(multinomial_sample(&mut self.rng, &weights, n));
+                }
             }
         }
 

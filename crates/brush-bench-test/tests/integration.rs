@@ -486,3 +486,44 @@ async fn growth_waits_for_start_iter() {
     let (_, after) = trainer.refine(2500, splats).await;
     assert_eq!(after.num_split_high_grad, 0);
 }
+
+// `growth_budget` fills the `max_splats` budget on its schedule even when the
+// gradient threshold selects nothing, and never overshoots it.
+#[wasm_bindgen_test(unsupported = tokio::test)]
+async fn growth_budget_grows_under_cap() {
+    let device =
+        burn::tensor::Device::from(brush_cube::test_helpers::test_device().await).autodiff();
+    let batch = generate_test_batch((64, 64));
+    let config = TrainConfig {
+        growth_grad_threshold: 1e9,
+        growth_start_iter: 0,
+        growth_stop_iter: 1000,
+        split_at_screen_size: 0.0,
+        max_splats: 300,
+        growth_budget: true,
+        ..TrainConfig::default()
+    };
+    let mut trainer = SplatTrainer::new(
+        &config,
+        &device,
+        BoundingBox::from_min_max(Vec3::ZERO, Vec3::ONE),
+    );
+    let mut splats = generate_test_splats(&device, 100).valid();
+    let mut counts = vec![];
+    for iter in [0, 450, 900, 950] {
+        for _ in 0..3 {
+            let (new_splats, _) = trainer.step(batch.clone(), splats.train()).await;
+            splats = new_splats.valid();
+        }
+        let (new_splats, stats) = trainer.refine(iter, splats).await;
+        splats = new_splats;
+        counts.push(stats.total_splats);
+    }
+    // The gradient threshold is unreachable, so every new splat comes from the budget.
+    // Only visible splats with a refine weight can be picked, and this tiny scene has few
+    // of them, so check the shape: starts near the initial count, keeps growing, never
+    // passes the cap.
+    assert!(counts[0] <= 110, "{counts:?}");
+    assert!(counts.windows(2).all(|w| w[1] > w[0]), "{counts:?}");
+    assert!(counts.iter().all(|&c| c <= 300), "{counts:?}");
+}

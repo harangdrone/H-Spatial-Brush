@@ -75,6 +75,19 @@ pub struct TrainConfig {
     #[arg(long, help_heading = "Refine options", default_value = "15000")]
     pub growth_stop_iter: u32,
 
+    /// Grow on a splat-count budget: at every refine inside the growth window
+    /// the count is raised towards a target that rises linearly from the count
+    /// at the first refine to `max_splats` (reached at 90% of the window).
+    /// When the gradient threshold alone selects too few splats, the shortfall
+    /// is sampled from all visible splats weighted by their gradient, so the
+    /// budget is used even when the initial point cloud is sparse (budgeted
+    /// densification as in Taming 3DGS, Mallick et al. 2024, and 3DGS-MCMC,
+    /// Kheradmand et al. 2024). Set `max_splats` to the budget you want. Off
+    /// by default.
+    #[arg(long, help_heading = "Refine options", default_value = "false")]
+    #[serde(default)]
+    pub growth_budget: bool,
+
     /// Split any splat whose max screen-space extent exceeds this fraction of
     /// the image dimension, shrinking the children so they land at (at most)
     /// this size on screen. 0 disables. Lower values stop large faint splats
