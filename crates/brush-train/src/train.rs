@@ -1,7 +1,8 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 
 use crate::{
-    adam_scaled::{AdamScaled, AdamState},
+    adam_scaled::{AdamScaled, AdamState, MomentumState},
+    checkpoint::{BlobInfo, Header as CkHeader, MomentInfo, TrainCheckpoint, most_opaque},
     config::TrainConfig,
     msg::{RefineStats, TrainStepStats},
     multinomial::multinomial_sample,
@@ -17,11 +18,12 @@ use brush_render::{AlphaMode, bounding_box::BoundingBox, sh::sh_coeffs_for_degre
 use burn::{
     module::Param,
     tensor::{
-        Bool, Device, Distribution, Gradients, IndexingUpdateOp::Assign, Int, Tensor, TensorData,
+        Bool, DType, Device, Distribution, Gradients, IndexingUpdateOp::Assign, Int, Tensor, TensorData,
         activation::sigmoid, s,
     },
 };
 
+use anyhow::Context as _;
 use hashbrown::HashSet;
 use rand::SeedableRng;
 use tracing::{Instrument, trace_span};
@@ -524,27 +526,10 @@ impl SplatTrainer {
         // The optimizer strips autodiff before stepping, so optimizer state
         // (scaling, momentum) lives on the inner device.
         let opt_device = device.clone().inner();
-        let optimizer =
-            self.optim.get_or_insert_with(|| {
-                let sh_degree = splats.sh_degree();
-                let num_coeffs = sh_coeffs_for_degree(sh_degree) as usize;
-
-                // DC (band 0) uses full LR; bands 1+ are scaled down.
-                let mut scales = vec![1.0f32; num_coeffs];
-                let rest_scale = 1.0 / self.config.lr_coeffs_sh_scale;
-                for s in &mut scales[1..] {
-                    *s = rest_scale;
-                }
-                let sh_lr_scales = Tensor::<1>::from_floats(scales.as_slice(), &opt_device)
-                    .reshape([1, num_coeffs as i32, 1]);
-
-                SplatOptim {
-                    adam: AdamScaled::new(1e-15),
-                    transforms: AdamState::new(None, false),
-                    sh_coeffs: AdamState::new(Some(sh_lr_scales), true),
-                    opacities: AdamState::new(None, false),
-                }
-            });
+        let sh_scale = self.config.lr_coeffs_sh_scale;
+        let optimizer = self
+            .optim
+            .get_or_insert_with(|| new_optim(splats.sh_degree(), sh_scale, &opt_device));
 
         optimizer.transforms.scaling = Some(lr_scaling);
 
@@ -1043,6 +1028,204 @@ impl SplatTrainer {
 
         self.optim = Some(optim);
         splats
+    }
+
+    /// Snapshot the trainer and `splats` so training can carry on from step
+    /// `next_iter`. Take it right after a refine: the per-refine statistics
+    /// are not kept (they start empty after every refine anyway).
+    pub async fn capture_checkpoint(
+        &self,
+        next_iter: u32,
+        splats: &Splats,
+        elapsed_secs: f64,
+    ) -> TrainCheckpoint {
+        async fn bytes<const D: usize>(t: Tensor<D>) -> (Vec<usize>, Vec<u8>) {
+            let data = t
+                .into_data_async()
+                .await
+                .expect("Failed to read checkpoint tensor");
+            assert_eq!(data.dtype().size(), 4, "checkpoint tensors are 32-bit");
+            (data.shape().to_vec(), data.as_bytes().to_vec())
+        }
+        let mut blobs = Vec::new();
+        let mut data = Vec::new();
+        let mut push = |name: &str, (shape, b): (Vec<usize>, Vec<u8>)| {
+            blobs.push(BlobInfo { name: name.to_owned(), shape, elem: 4 });
+            data.push(b);
+        };
+        push("transforms", bytes(splats.transforms.val()).await);
+        push("sh_coeffs", bytes(splats.sh_coeffs.val()).await);
+        push("opacity", bytes(splats.raw_opacities.val()).await);
+
+        let mut moments = [None, None, None];
+        if let Some(optim) = &self.optim {
+            if let Some(m) = &optim.transforms.momentum {
+                push("transforms.m1", bytes(m.moment_1.clone()).await);
+                push("transforms.m2", bytes(m.moment_2.clone()).await);
+                moments[0] = Some(MomentInfo { time: m.time, packed: m.packed });
+            }
+            if let Some(m) = &optim.sh_coeffs.momentum {
+                push("sh_coeffs.m1", bytes(m.moment_1.clone()).await);
+                push("sh_coeffs.m2", bytes(m.moment_2.clone()).await);
+                moments[1] = Some(MomentInfo { time: m.time, packed: m.packed });
+            }
+            if let Some(m) = &optim.opacities.momentum {
+                push("opacity.m1", bytes(m.moment_1.clone()).await);
+                push("opacity.m2", bytes(m.moment_2.clone()).await);
+                moments[2] = Some(MomentInfo { time: m.time, packed: m.packed });
+            }
+        }
+
+        TrainCheckpoint {
+            header: CkHeader {
+                iter: next_iter,
+                step_count: self.step_count,
+                num_splats: splats.num_splats(),
+                sh_degree: splats.sh_degree(),
+                max_sh_degree: self.max_sh_degree,
+                render_mip: splats.render_mip,
+                growth_budget_base: self.growth_budget_base,
+                mem_cap: self.mem_cap,
+                bounds_center: self.bounds.center.to_array(),
+                bounds_extent: self.bounds.extent.to_array(),
+                elapsed_secs,
+                moments,
+                blobs,
+            },
+            data,
+        }
+    }
+
+    /// Restore a checkpoint into this (freshly made) trainer and return its
+    /// splats on `device`. Call after [`Self::set_view_cams`]. When the
+    /// checkpoint holds more splats than `max_splats` allows, the least opaque
+    /// ones are dropped (with their optimizer state) — the way to carry on
+    /// with a lower cap after running out of memory.
+    pub fn restore_checkpoint(
+        &mut self,
+        mut ck: TrainCheckpoint,
+        device: &Device,
+    ) -> anyhow::Result<Splats> {
+        let cap = self.config.max_splats as usize;
+        if ck.num_splats() as usize > cap {
+            let (_, opac) = ck.blob("opacity").context("checkpoint has no opacity")?;
+            let opac: Vec<f32> = opac
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect();
+            let rows = most_opaque(&opac, cap);
+            log::warn!(
+                "HS_RESUME trimmed splats={} to max_splats={cap} (least opaque dropped)",
+                ck.num_splats()
+            );
+            ck.keep_rows(&rows);
+        }
+        let h = ck.header.clone();
+
+        fn tensor<const D: usize>(
+            ck: &TrainCheckpoint,
+            name: &str,
+            device: &Device,
+        ) -> anyhow::Result<Tensor<D>> {
+            let (info, b) = ck
+                .blob(name)
+                .with_context(|| format!("checkpoint has no {name}"))?;
+            anyhow::ensure!(info.shape.len() == D, "checkpoint {name} has the wrong rank");
+            Ok(Tensor::from_data(
+                TensorData::from_bytes_vec(b.to_vec(), info.shape.clone(), DType::F32),
+                device,
+            ))
+        }
+
+        let transforms: Tensor<2> = tensor(&ck, "transforms", device)?;
+        let mode = if h.render_mip {
+            brush_render::gaussian_splats::SplatRenderMode::Mip
+        } else {
+            brush_render::gaussian_splats::SplatRenderMode::Default
+        };
+        let mut splats = Splats::from_tensor_data(
+            transforms.clone().slice(s![.., 0..3]),
+            transforms.clone().slice(s![.., 3..7]),
+            transforms.slice(s![.., 7..10]),
+            tensor(&ck, "sh_coeffs", device)?,
+            tensor(&ck, "opacity", device)?,
+            mode,
+        );
+
+        let opt_device = device.clone().inner();
+        let mut optim = new_optim(h.sh_degree, self.config.lr_coeffs_sh_scale, &opt_device);
+        if let Some(m) = &h.moments[0] {
+            optim.transforms.momentum = Some(MomentumState {
+                moment_1: tensor(&ck, "transforms.m1", &opt_device)?,
+                moment_2: tensor(&ck, "transforms.m2", &opt_device)?,
+                time: m.time,
+                packed: m.packed,
+            });
+        }
+        if let Some(m) = &h.moments[1] {
+            optim.sh_coeffs.momentum = Some(MomentumState {
+                moment_1: tensor(&ck, "sh_coeffs.m1", &opt_device)?,
+                moment_2: tensor(&ck, "sh_coeffs.m2", &opt_device)?,
+                time: m.time,
+                packed: m.packed,
+            });
+        }
+        if let Some(m) = &h.moments[2] {
+            optim.opacities.momentum = Some(MomentumState {
+                moment_1: tensor(&ck, "opacity.m1", &opt_device)?,
+                moment_2: tensor(&ck, "opacity.m2", &opt_device)?,
+                time: m.time,
+                packed: m.packed,
+            });
+        }
+        self.optim = Some(optim);
+        self.step_count = h.step_count;
+        self.max_sh_degree = h.max_sh_degree;
+        self.growth_budget_base = h.growth_budget_base;
+        // A memory freeze from the run that stopped still holds, unless the
+        // new cap is already lower.
+        self.mem_cap = h.mem_cap.map(|c| c.min(self.config.max_splats));
+        self.bounds = BoundingBox {
+            center: glam::Vec3::from_array(h.bounds_center),
+            extent: glam::Vec3::from_array(h.bounds_extent),
+        };
+        self.refine_record = None;
+        if self.exposure.is_some() {
+            log::warn!("HS_RESUME exposure correction restarts from identity");
+        }
+
+        // The 3D-filter floor is not saved: before the freeze it is recomputed
+        // at every refine, after it the floor is baked into the parameters.
+        let progress = h.iter as f32 / self.config.total_train_iters.max(1) as f32;
+        if progress < MIN_SCALE_FREEZE_FRAC
+            && let Some(f) =
+                compute_min_scale(&splats.means(), &self.view_cams, self.config.min_scale_factor)
+        {
+            splats = splats.with_min_scale(f);
+        }
+        Ok(splats)
+    }
+}
+
+fn new_optim(sh_degree: u32, lr_coeffs_sh_scale: f32, opt_device: &Device) -> SplatOptim {
+    let num_coeffs = sh_coeffs_for_degree(sh_degree) as usize;
+
+    // DC (band 0) uses full LR; bands 1+ are scaled down.
+    let mut scales = vec![1.0f32; num_coeffs];
+    let rest_scale = 1.0 / lr_coeffs_sh_scale;
+    for s in &mut scales[1..] {
+        *s = rest_scale;
+    }
+    let sh_lr_scales =
+        Tensor::<1>::from_floats(scales.as_slice(), opt_device).reshape([1, num_coeffs as i32, 1]);
+
+    SplatOptim {
+        adam: AdamScaled::new(1e-15),
+        transforms: AdamState::new(None, false),
+        sh_coeffs: AdamState::new(Some(sh_lr_scales), true),
+        opacities: AdamState::new(None, false),
     }
 }
 

@@ -142,6 +142,11 @@ pub async fn run_cli_ui(
     let sp = {
         let mut builder = env_logger::builder();
         builder.target(env_logger::Target::Stdout);
+        // Without RUST_LOG, still show the trainer's warnings: the HS_MEM,
+        // HS_CKPT and HS_RESUME lines a wrapping app reads come through them.
+        if std::env::var_os("RUST_LOG").is_none() {
+            builder.parse_filters("error,brush_train=warn,brush_process=warn");
+        }
         let logger = builder.build();
         let level = logger.filter();
         let multi = MultiProgress::new();

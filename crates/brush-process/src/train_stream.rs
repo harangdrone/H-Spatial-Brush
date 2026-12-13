@@ -163,7 +163,6 @@ pub(crate) async fn train_stream(
 
     let mut eval_scene = dataset.eval;
 
-    let mut train_duration = Duration::from_secs(0);
     let mut dataloader = SceneLoader::new(
         &dataset.train,
         process_config.seed,
@@ -185,6 +184,31 @@ pub(crate) async fn train_stream(
         process_config.seed,
     );
     trainer.set_view_cams(view_cams.clone());
+
+    let mut start_iter = train_stream_config.process_config.start_iter;
+    let mut train_duration = Duration::from_secs(0);
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(resume) = &train_stream_config.process_config.resume {
+        let bytes = std::fs::read(resume).with_context(|| format!("Failed to read checkpoint {resume}"))?;
+        let ck = brush_train::checkpoint::TrainCheckpoint::from_bytes(&bytes)
+            .with_context(|| format!("Failed to read checkpoint {resume}"))?;
+        start_iter = ck.next_iter();
+        train_duration = Duration::from_secs_f64(ck.elapsed_secs());
+        let saved = ck.num_splats();
+        splats = trainer.restore_checkpoint(ck, device)?;
+        log::warn!(
+            "HS_RESUME iter={start_iter} splats={} (saved {saved})",
+            splats.num_splats()
+        );
+        slot.set(0, splats.clone());
+        // Draw images in a different order than the start of the run did.
+        dataloader = SceneLoader::new(
+            &dataset.train,
+            process_config.seed.wrapping_add(u64::from(start_iter)),
+            &train_stream_config.load_config,
+        );
+        device.memory_cleanup();
+    }
 
     // Get the dataset name from the base path (if available) for interpolation.
     let dataset_name = vfs
@@ -217,7 +241,8 @@ pub(crate) async fn train_stream(
     let process_config = &train_stream_config.process_config;
 
     log::info!("Start training loop.");
-    for iter in process_config.start_iter..train_stream_config.train_config.total_iters() {
+    let mut last_checkpoint = start_iter;
+    for iter in start_iter..train_stream_config.train_config.total_iters() {
         let target_lod = if lod_levels == 0 || iter < training_steps {
             0u32
         } else {
@@ -339,6 +364,18 @@ pub(crate) async fn train_stream(
         {
             let (new_splats, refine_stats) = trainer.refine(iter, splats).await;
             splats = new_splats;
+            #[cfg(not(target_family = "wasm"))]
+            if current_lod == 0
+                && process_config.checkpoint_every > 0
+                && iter + 1 >= last_checkpoint + process_config.checkpoint_every
+            {
+                last_checkpoint = iter + 1;
+                let elapsed = (train_duration + step_time.elapsed()).as_secs_f64();
+                let ck = trainer.capture_checkpoint(iter + 1, &splats, elapsed).await;
+                if let Err(error) = write_checkpoint(&export_path, &ck) {
+                    emitter.emit(ProcessMessage::Warning { error }).await;
+                }
+            }
             refine_stats
         } else {
             RefineStats {
@@ -523,6 +560,30 @@ pub(crate) async fn train_stream(
         .emit(ProcessMessage::TrainMessage(TrainMessage::DoneTraining))
         .await;
 
+    Ok(())
+}
+
+/// Write the checkpoint next to the exports, replacing the previous one only
+/// once the new file is complete.
+#[cfg(not(target_family = "wasm"))]
+fn write_checkpoint(
+    export_path: &Path,
+    ck: &brush_train::checkpoint::TrainCheckpoint,
+) -> anyhow::Result<()> {
+    let dir = export_path.join("checkpoint");
+    std::fs::create_dir_all(&dir)?;
+    let bytes = ck.to_bytes();
+    let tmp = dir.join("train.hsck.tmp");
+    let path = dir.join("train.hsck");
+    std::fs::write(&tmp, &bytes).with_context(|| format!("Failed to write checkpoint {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path)?;
+    log::warn!(
+        "HS_CKPT iter={} splats={} mb={:.0} path={}",
+        ck.next_iter(),
+        ck.num_splats(),
+        bytes.len() as f64 / 1e6,
+        path.display()
+    );
     Ok(())
 }
 

@@ -45,6 +45,19 @@ pub struct ProcessConfig {
         default_value = "export_{iter}.ply"
     )]
     pub export_name: String,
+    /// Save a resumable training checkpoint (splats + optimizer state) every
+    /// this many steps, at the first refine on or after each multiple, to
+    /// `<export-path>/checkpoint/train.hsck` (only the latest is kept).
+    /// 0 = off.
+    #[arg(long, help_heading = "Process options", default_value = "0")]
+    #[serde(default)]
+    pub checkpoint_every: u32,
+    /// Resume training from a checkpoint file written by --checkpoint-every.
+    /// Pass the same dataset and settings; --max-splats may be lower (the
+    /// least opaque splats are dropped to fit).
+    #[arg(long, help_heading = "Process options")]
+    #[serde(default)]
+    pub resume: Option<String>,
     /// Leave splats whose final opacity is below this out of exported files
     /// (they barely change the image but cost size and render time). 0 keeps all.
     #[arg(long, help_heading = "Process options", default_value = "0.0")]
