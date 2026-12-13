@@ -63,6 +63,46 @@ pub fn build_process(args: &Cli) -> Option<RunningProcess> {
     }))
 }
 
+/// Last panic message, kept so a crash on the trainer thread can be reported
+/// from the main thread.
+static LAST_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn record_panics() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let msg = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        if let Ok(mut last) = LAST_PANIC.lock() {
+            *last = Some(msg);
+        }
+        prev(info);
+    }));
+}
+
+fn is_out_of_memory(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    t.contains("out of device memory") || t.contains("out of memory") || t.contains("outofmemory")
+}
+
+/// Exit code when training stopped because the GPU ran out of memory.
+pub const EXIT_OUT_OF_MEMORY: i32 = 3;
+
+/// Training did not finish: print one machine-readable line and exit non-zero
+/// (3 = out of GPU memory, 1 = any other failure).
+// The exit code is the point: Studio reads it to tell a crash from a finished run.
+#[allow(clippy::exit)]
+fn fail_training(reason: &str, iter: u32, splats: u32) -> ! {
+    let oom = is_out_of_memory(reason);
+    let kind = if oom { "oom" } else { "error" };
+    let first = reason.lines().next().unwrap_or("").trim();
+    println!("HS_FAIL {kind} iter={iter} splats={splats} msg={first:?}");
+    std::process::exit(if oom { EXIT_OUT_OF_MEMORY } else { 1 });
+}
+
 /// Initialize the backend, then drive `process` to completion on the CLI UI.
 pub async fn run_headless(
     process: RunningProcess,
@@ -80,6 +120,7 @@ pub async fn run_cli_ui(
 ) -> Result<(), anyhow::Error> {
     // Pump the trainer stream from a dedicated Actor thread; the
     // indicatif UI loop below consumes its output on the main task.
+    record_panics();
     let (tx, mut messages) = mpsc::unbounded_channel();
     let trainer = Actor::new("cli-trainer");
     trainer
@@ -188,6 +229,10 @@ pub async fn run_cli_ui(
     #[allow(unused_mut)]
     let mut duration = Duration::from_secs(0);
     let mut eval_every = train_stream_config.process_config.eval_every;
+    let mut done_training = false;
+    let mut stopped_early = false;
+    let mut last_iter = 0u32;
+    let mut last_splats = 0u32;
 
     while let Some(msg) = messages.recv().await {
         let _span = trace_span!("CLI UI").entered();
@@ -197,7 +242,8 @@ pub async fn run_cli_ui(
             Err(error) => {
                 // Don't print the error here. It'll bubble up and be printed as output.
                 let _ = sp.println("❌ Encountered an error");
-                return Err(error);
+                log::error!("{error:?}");
+                fail_training(&format!("{error:?}"), last_iter, last_splats);
             }
         };
 
@@ -209,6 +255,7 @@ pub async fn run_cli_ui(
                 if !training {
                     // Display a big warning saying viewing splats from the CLI doesn't make sense.
                     let _ = sp.println("❌ Only training is supported in the CLI (try passing --with-viewer to view a splat)");
+                    stopped_early = true;
                     break;
                 }
                 main_spinner.set_message(format!("Loading {name}..."));
@@ -249,12 +296,14 @@ pub async fn run_cli_ui(
                     }
                     train_progress.set_position(iter as u64);
                     duration = total_elapsed;
+                    last_iter = iter;
                 }
                 TrainMessage::RefineStep {
                     cur_splat_count,
                     iter,
                     ..
                 } => {
+                    last_splats = cur_splat_count;
                     stats_spinner.set_message(format!("Current splat count {cur_splat_count}"));
                     log::info!("Refine iter {iter}, {cur_splat_count} splats.");
                 }
@@ -269,7 +318,7 @@ pub async fn run_cli_ui(
                         "Eval iter {iter}: PSNR {avg_psnr}, ssim {avg_ssim}"
                     ));
                 }
-                TrainMessage::DoneTraining => {}
+                TrainMessage::DoneTraining => done_training = true,
             },
             ProcessMessage::DoneLoading => {
                 log::info!("Completed loading.");
@@ -284,6 +333,17 @@ pub async fn run_cli_ui(
             #[allow(unreachable_patterns)]
             _ => {}
         }
+    }
+
+    if !done_training && !stopped_early {
+        // The trainer thread ended without finishing: it panicked (the panic
+        // hook kept the message) or its stream closed.
+        let reason = LAST_PANIC
+            .lock()
+            .ok()
+            .and_then(|m| m.clone())
+            .unwrap_or_else(|| "training stopped before the last step".to_owned());
+        fail_training(&reason, last_iter, last_splats);
     }
 
     let duration_secs = Duration::from_secs(duration.as_secs());
@@ -304,6 +364,15 @@ pub async fn run_cli_ui(
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn detects_out_of_memory_messages() {
+        assert!(is_out_of_memory(
+            "Failed to read counts: An error happened during execution\n  An IO error happened\n  out of device memory allocating 866341824 bytes"
+        ));
+        assert!(is_out_of_memory("Allocation failed: OutOfMemory"));
+        assert!(!is_out_of_memory("Failed to read counts: device lost"));
+    }
 
     #[test]
     fn parses_source_and_overrides() {

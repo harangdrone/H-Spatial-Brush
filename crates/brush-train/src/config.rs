@@ -75,6 +75,15 @@ pub struct TrainConfig {
     #[arg(long, help_heading = "Refine options", default_value = "15000")]
     pub growth_stop_iter: u32,
 
+    /// GPU memory the trainer may use, in GB (0 = no limit). At each refine the
+    /// memory reserved on the device is checked; once it passes 75% of this
+    /// budget, the splat count is frozen where it is (growth stops, training
+    /// continues), leaving room for per-frame buffers that swing with splat
+    /// size. Pass the card's total memory.
+    #[arg(long, help_heading = "Refine options", default_value = "0")]
+    #[serde(default)]
+    pub gpu_mem_budget: f32,
+
     /// Grow on a splat-count budget: at every refine inside the growth window
     /// the count is raised towards a target that rises linearly from the count
     /// at the first refine to `max_splats` (reached at 90% of the window).

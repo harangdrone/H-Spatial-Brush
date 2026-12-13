@@ -14,6 +14,10 @@ Everything in dev.3, plus:
   Modified files: `crates/brush-loss/src/lib.rs`, `crates/brush-render/src/bwd/`, `crates/brush-train/src/`.
 - **Growth budget** (option, off by default): `--growth-budget` grows the splat count on a schedule up to `--max-splats`, reached at 90% of the growth window, instead of growing only splats above the gradient threshold. Extra splats are picked by refine weight among visible splats, at most doubling per refine (after Taming 3DGS, Mallick et al. 2024, and 3DGS-MCMC, Kheradmand et al. 2024). M1 Pro, 7000 steps, quick profile: 113 photos with cap 2.2 M: 1.57 → 2.20 M splats, PSNR 27.61 → 27.74, 0.116 → 0.139 s/step, peak 6.1 → 7.7 GB; 132 photos with cap 3.4 M: 2.46 → 3.40 M splats, PSNR 24.04 → 24.22, 0.154 → 0.206 s/step, peak 8.0 → 10.1 GB. Run-to-run PSNR noise is about 0.1–0.2 dB.
   Modified files: `crates/brush-train/src/config.rs`, `crates/brush-train/src/train.rs`.
+- **Failure exit code** (robustness): if training stops before the last step, `brush-cli` now exits non-zero instead of 0 — `3` when the GPU ran out of memory, `1` for any other failure — and prints one line `HS_FAIL <oom|error> iter=<step> splats=<count> msg="<first line>"`. Previously a crash on the trainer thread only closed its message channel and the CLI reported success.
+  Modified files: `apps/brush-cli/src/lib.rs`.
+- **GPU memory guard** (option, off by default): `--gpu-mem-budget <GB>` (pass the card's total memory). At each refine the memory reserved on the device is checked; once it passes 75% of the budget, the splat count is frozen where it is and training continues, logging `HS_MEM growth_stopped iter=… splats=… reserved_gb=… budget_gb=…`. The margin leaves room for per-frame buffers whose size swings with splat size on screen. `--growth-budget` and the oversized-splat split follow the frozen count.
+  Modified files: `crates/brush-train/src/config.rs`, `crates/brush-train/src/train.rs`.
 
 ## hs-v1.0.0-dev.3
 

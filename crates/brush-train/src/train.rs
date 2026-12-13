@@ -37,6 +37,8 @@ const MIN_SCALE_FREEZE_FRAC: f32 = 0.9;
 /// Fraction of the growth window after which `growth_budget` targets the full
 /// `max_splats` budget; the rest of the window only replaces pruned splats.
 const GROWTH_BUDGET_FULL_FRAC: f32 = 0.9;
+/// Share of `gpu_mem_budget` at which splat growth is frozen.
+const GPU_MEM_FREEZE_FRAC: f64 = 0.75;
 
 /// The three per-parameter Adam states of a [`Splats`] module, owned directly
 /// so the trainer can update LR scaling every step and surgically edit the
@@ -83,6 +85,8 @@ pub struct SplatTrainer {
     /// Splat count at the first refine of the growth window, the start of the
     /// `growth_budget` schedule.
     growth_budget_base: Option<u32>,
+    /// Splat count frozen by the GPU memory guard, once it trips.
+    mem_cap: Option<u32>,
     optim: Option<SplatOptim>,
     ssim_enabled: bool,
     bounds: BoundingBox,
@@ -209,6 +213,7 @@ impl SplatTrainer {
             optim: None,
             refine_record: None,
             growth_budget_base: None,
+            mem_cap: None,
             ssim_enabled,
             bounds,
             step_count: 0,
@@ -695,6 +700,29 @@ impl SplatTrainer {
             .any_dim(1)
             .squeeze_dim(1);
 
+        // GPU memory guard: freeze the splat count once the device holds more
+        // than GPU_MEM_FREEZE_FRAC of the budget. Measured before pruning, when
+        // the pool still holds the training steps' peak.
+        if self.config.gpu_mem_budget > 0.0 && self.mem_cap.is_none() {
+            let budget = self.config.gpu_mem_budget as f64 * 1e9;
+            if let Some(report) = self.device.measure_memory() {
+                let reserved = report.usage.bytes_reserved as f64;
+                if reserved > budget * GPU_MEM_FREEZE_FRAC {
+                    let n = splats.num_splats();
+                    self.mem_cap = Some(n);
+                    log::warn!(
+                        "HS_MEM growth_stopped iter={iter} splats={n} reserved_gb={:.2} budget_gb={:.2}",
+                        reserved / 1e9,
+                        budget / 1e9
+                    );
+                }
+            }
+        }
+        let max_splats = self
+            .config
+            .max_splats
+            .min(self.mem_cap.unwrap_or(u32::MAX));
+
         // Prune parameter that's NaN.
         fn row_non_finite(t: &Tensor<2>) -> Tensor<1, Bool> {
             t.clone().is_finite().bool_not().any_dim(1).squeeze_dim(1)
@@ -752,9 +780,7 @@ impl SplatTrainer {
                     .expect("Failed to get oversized indices")
                     .try_into_vec::<i32>()
                     .expect("Failed to read oversized indices");
-                let mut budget = self
-                    .config
-                    .max_splats
+                let mut budget = max_splats
                     .saturating_sub(splats.num_splats() + split_inds.len() as u32);
                 for ind in oversized_inds {
                     if budget == 0 {
@@ -789,7 +815,7 @@ impl SplatTrainer {
             // was loaded above cap, and the u32 underflow would request
             // ~4B new splats.
             let cur_splats = splats.num_splats() + split_inds.len() as u32;
-            let headroom = self.config.max_splats.saturating_sub(cur_splats);
+            let headroom = max_splats.saturating_sub(cur_splats);
             let grow_count = sample_high_grad.min(headroom);
 
             // If still growing, sample from indices which are over the threshold.
@@ -810,7 +836,7 @@ impl SplatTrainer {
             && iter >= self.config.growth_start_iter
             && iter < self.config.growth_stop_iter
         {
-            let cap = self.config.max_splats;
+            let cap = max_splats;
             let cur = splats.num_splats() + split_inds.len() as u32;
             let base = *self.growth_budget_base.get_or_insert(cur.min(cap));
             let span = (self.config.growth_stop_iter - self.config.growth_start_iter).max(1);
