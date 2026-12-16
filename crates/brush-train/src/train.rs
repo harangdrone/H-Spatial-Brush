@@ -1039,13 +1039,36 @@ impl SplatTrainer {
         splats: &Splats,
         elapsed_secs: f64,
     ) -> TrainCheckpoint {
+        // Read back in row chunks: one whole-tensor read needs a staging
+        // buffer as large as the tensor (over 1 GB for SH at millions of
+        // splats), which can run the GPU out of memory when it is nearly full.
+        const CHUNK_BYTES: usize = 64 << 20;
         async fn bytes<const D: usize>(t: Tensor<D>) -> (Vec<usize>, Vec<u8>) {
-            let data = t
-                .into_data_async()
-                .await
-                .expect("Failed to read checkpoint tensor");
-            assert_eq!(data.dtype().size(), 4, "checkpoint tensors are 32-bit");
-            (data.shape().to_vec(), data.as_bytes().to_vec())
+            let shape = t.dims().to_vec();
+            let rows = shape.first().copied().unwrap_or(0);
+            let row_bytes = shape.iter().skip(1).product::<usize>() * 4;
+            let chunk_rows = (CHUNK_BYTES / row_bytes.max(1)).max(1);
+            let mut out = Vec::with_capacity(rows * row_bytes);
+            let mut start = 0;
+            while start < rows || (rows == 0 && start == 0) {
+                let len = chunk_rows.min(rows - start);
+                let part = if start == 0 && len == rows {
+                    t.clone()
+                } else {
+                    t.clone().narrow(0, start, len)
+                };
+                let data = part
+                    .into_data_async()
+                    .await
+                    .expect("Failed to read checkpoint tensor");
+                assert_eq!(data.dtype().size(), 4, "checkpoint tensors are 32-bit");
+                out.extend_from_slice(data.as_bytes());
+                if rows == 0 {
+                    break;
+                }
+                start += len;
+            }
+            (shape, out)
         }
         let mut blobs = Vec::new();
         let mut data = Vec::new();
