@@ -4,9 +4,9 @@ This is the H-Spatial fork of [Brush](https://github.com/ArthurBrussee/brush) (A
 It is the training engine used by [H-Spatial Studio](https://github.com/harangdrone/H-SpatialStudio).
 Our branch is `hs-main`; `main` mirrors upstream so we can keep following it.
 
-## Unreleased (next dev build)
+## hs-v1.0.0-dev.4
 
-Everything in dev.3, plus:
+Same upstream base as dev.1, plus everything in dev.3 and:
 
 - **Adam moments in bf16 by default** (memory): the optimizer's first and second moments are stored as bf16 pairs packed into f32 slots, with stochastic rounding so they are not biased. Opacity and the per-splat SH second moment stay f32. Peak training memory on an M1 Pro, 7000 steps: 7.56 → 7.12 GB (1.57 M splats) and 9.9 → 8.4 GB (2.47 M splats); speed and PSNR unchanged. Set `HS_ADAM_MOMENTS=f32` to keep full f32 moments.
   Modified files: `crates/brush-train/src/adam_kernel.rs`, `crates/brush-train/src/adam_scaled.rs`.
@@ -20,6 +20,8 @@ Everything in dev.3, plus:
   Modified files: `crates/brush-train/src/config.rs`, `crates/brush-train/src/train.rs`.
 - **Resumable checkpoints** (option, off by default): `--checkpoint-every <steps>` saves the splats plus the trainer state (Adam moments, step count, growth state, bounds) at the first refine on or after each multiple, to `<export-path>/checkpoint/train.hsck` (written to a temporary file and renamed, only the latest kept; logs `HS_CKPT iter=… splats=… mb=… path=…`). `--resume <file>` carries on from that step with the same dataset and settings. `--max-splats` may be lower than when the checkpoint was written: the least opaque splats are dropped, with their optimizer state, to fit (`HS_RESUME …`). About 385 bytes per splat on disk (SH 3; 531,727 splats = 204 MB); the image loader order and exposure correction restart. Without `RUST_LOG`, the CLI now shows the trainer's warnings so these lines are visible.
   Modified files: `crates/brush-train/src/checkpoint.rs` (new), `crates/brush-train/src/train.rs`, `crates/brush-train/src/lib.rs`, `crates/brush-train/Cargo.toml`, `crates/brush-process/src/config.rs`, `crates/brush-process/src/train_stream.rs`, `apps/brush-cli/src/lib.rs`.
+- **Checkpoint read in chunks** (fix): each tensor is copied off the GPU in 64 MB row chunks when a checkpoint is saved, instead of in one piece. A single read of a large SH tensor needed a staging buffer over 1 GB and could run out of GPU memory at the save step with several million splats. The file format is unchanged.
+  Modified file: `crates/brush-train/src/train.rs`.
 
 ## hs-v1.0.0-dev.3
 
