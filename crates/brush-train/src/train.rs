@@ -103,7 +103,7 @@ pub struct SplatTrainer {
     /// when `exposure_compensation` is on. Created in `set_view_cams`.
     exposure: Option<ExposureOptim>,
     device: Device,
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(feature = "lpips", not(target_family = "wasm")))]
     lpips: Option<lpips::LpipsModel>,
 }
 
@@ -204,8 +204,12 @@ impl SplatTrainer {
         config.growth_stop_iter = config.growth_stop_iter.min(config.total_train_iters);
         config.growth_start_iter = config.growth_start_iter.min(config.growth_stop_iter);
 
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(all(feature = "lpips", not(target_family = "wasm")))]
         let lpips = (config.lpips_loss_weight > 0.0).then(|| lpips::load_vgg_lpips(device));
+        #[cfg(not(feature = "lpips"))]
+        if config.lpips_loss_weight > 0.0 {
+            log::warn!("--lpips-loss-weight is ignored: this build does not include the LPIPS loss");
+        }
 
         Self {
             config,
@@ -224,7 +228,7 @@ impl SplatTrainer {
             view_cams: Vec::new(),
             exposure: None,
             device: device.clone(),
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(all(feature = "lpips", not(target_family = "wasm")))]
             lpips,
         }
     }
@@ -402,12 +406,12 @@ impl SplatTrainer {
             // The kernel takes the RGBA image as rendered.
             // `loss` is only reassigned by the LPIPS path below, which is
             // compiled out on wasm — so `mut` is unused there.
-            #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+            #[cfg_attr(any(not(feature = "lpips"), target_family = "wasm"), allow(unused_mut))]
             let mut loss = image_loss(pred_image.clone(), gt_packed.clone(), cfg);
 
             // LPIPS still needs an f32 RGB tensor for VGG. Materialising it
             // here costs ~99 MB at 4K, only when LPIPS is enabled.
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(all(feature = "lpips", not(target_family = "wasm")))]
             if let Some(lpips) = &self.lpips {
                 let gt_rgb = brush_loss::unpack_gt_rgb(gt_packed.clone(), composite_bg);
                 let gt_rgb_diff: Tensor<3> = Tensor::from_inner(gt_rgb);

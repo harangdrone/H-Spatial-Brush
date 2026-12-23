@@ -3,12 +3,14 @@
 
     python tools/third_party_licenses.py --target <triple> --out <dir>/THIRD-PARTY-LICENSES.txt
 
-The crates are those `cargo tree -p brush-cli -e normal --target <triple>` lists (build and dev dependencies are
+The crates are those `cargo tree -p brush-cli --no-default-features -e normal --target <triple>` lists, the features of
+the released packages (build and dev dependencies are
 not linked). For each crate the LICENSE / COPYING / NOTICE / COPYRIGHT / AUTHORS files of its published source are
 copied as they are; for a git dependency the files at the top of its repository are taken as well. A crate that
 ships no such file gets the standard text of its declared license from tools/license-texts/, with the authors and
 repository of its Cargo.toml. The script stops when a crate has a license outside ALLOW, or when neither a file
-nor a standard text is found. Crates under the MPL-2.0 are listed again with the address of their source.
+nor a standard text is found. Crates under the MPL-2.0 are listed again with the address their source of that version is downloaded from.
+The notices of the Rust standard library (toolchain component rust-docs) are copied next to the file.
 """
 import argparse
 import hashlib
@@ -43,7 +45,7 @@ def terms(expr):
 
 meta = json.loads(cargo("metadata", "--format-version", "1", "--locked", "--filter-platform", a.target))
 pkgs = {(p["name"], p["version"]): p for p in meta["packages"]}
-tree = cargo("tree", "-p", "brush-cli", "-e", "normal", "--target", a.target, "--prefix", "none", "--locked", "--format", "{p}")
+tree = cargo("tree", "-p", "brush-cli", "--no-default-features", "-e", "normal", "--target", a.target, "--prefix", "none", "--locked", "--format", "{p}")
 linked = sorted({tuple(re.match(r"(\S+) v(\S+)", line).groups()) for line in tree.splitlines() if line.strip()})
 
 texts, order, sections, mpl, problems, standard = {}, [], [], [], [], 0
@@ -98,15 +100,24 @@ for name, version in linked:
         lines += [ref(t, (TEXTS / f"{t}.txt").read_text(encoding="utf-8")) for t in alt]
         standard += 1
     if any("MPL-2.0" in alt for alt in alts) and not any("MPL-2.0" not in alt for alt in usable):
-        mpl.append(f"    {name} {version}: {p.get('repository') or ''}  (https://crates.io/crates/{name}/{version})")
+        mpl.append(f"    {name} {version}: https://crates.io/api/v1/crates/{name}/{version}/download  (repository: {p.get('repository') or 'not stated'})")
     sections.append("\n".join(lines))
+
+# The Rust standard library is linked into the binary as well: its notices come with the toolchain (component rust-docs).
+sysroot = Path(subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True).stdout.strip())
+std_notice = sysroot / "share" / "doc" / "rust" / "COPYRIGHT-library.html"
+rustc = subprocess.run(["rustc", "-V"], check=True, capture_output=True, text=True).stdout.strip()
+if not std_notice.is_file():
+    problems.append(f"the notices of the Rust standard library are missing ({std_notice.name}); install the toolchain component rust-docs")
 
 if problems:
     sys.exit("third-party licenses incomplete:\n  " + "\n  ".join(problems))
 
 out = ["Third-party software in brush-cli", "=" * 33, "",
        f"Target: {a.target}. brush-cli links the {len(sections)} crates listed below; their license texts follow the list.",
-       "Brush itself is under the Apache License 2.0 (see LICENSE).", ""]
+       "Brush itself is under the Apache License 2.0 (see LICENSE).",
+       f"The Rust standard library ({rustc}) is linked in as well; it is under the MIT license or the Apache License 2.0,",
+       "and its copyright notices are in RUST-STANDARD-LIBRARY-COPYRIGHT.html next to this file.", ""]
 if mpl:
     out += ["Crates under the Mozilla Public License 2.0, used unmodified. Their source code is available at:", *mpl, ""]
 out += ["Crates", "-" * 6, "", "\n\n".join(sections), "", "", "License texts", "-" * 13]
@@ -114,5 +125,6 @@ for h in order:
     n, body = texts[h]
     out += ["", f"----- text {n} " + "-" * 60, "", body]
 Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+(Path(a.out).parent / "RUST-STANDARD-LIBRARY-COPYRIGHT.html").write_bytes(std_notice.read_bytes())
 Path(a.out).write_text("\n".join(out) + "\n", encoding="utf-8")
 print(f"{a.out}: {len(sections)} crates, {len(texts)} different texts, {standard} with the standard text, {len(mpl)} under MPL-2.0")

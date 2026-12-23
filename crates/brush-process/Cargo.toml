@@ -7,6 +7,9 @@ readme.workspace = true
 license.workspace = true
 
 [features]
+default = ["lpips", "rerun"]
+lpips = ["brush-train/lpips"]
+rerun = ["brush-rerun/rerun"]
 debug-validation = ["brush-train/debug-validation"]
 
 [dependencies]
@@ -37,9 +40,9 @@ tokio = { workspace = true, features = ["io-util", "rt"] }
 tokio-stream.workspace = true
 brush-async.path = "../brush-async"
 
-brush-train = { path = "../brush-train" }
+brush-train = { path = "../brush-train", default-features = false }
 brush-dataset = { path = "../brush-dataset"}
-brush-rerun = { path = "../brush-rerun" }
+brush-rerun = { path = "../brush-rerun", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 burn = { workspace = true, features = ["metal"] }

@@ -5,6 +5,11 @@ version.workspace = true
 readme.workspace = true
 license.workspace = true
 
+[features]
+default = ["rerun"]
+# The Rerun viewer connection (--rerun-enabled).
+rerun = ["dep:rerun"]
+
 [dependencies]
 clap.workspace = true
 anyhow.workspace = true
@@ -13,14 +18,14 @@ serde.workspace = true
 # These are needed for visualize_tools API (even where it's a noop)
 burn = { workspace = true, features = ["autodiff"] }
 brush-render.path = "../brush-render"
-brush-train.path = "../brush-train"
+brush-train = { path = "../brush-train", default-features = false }
 brush-dataset.path = "../brush-dataset"
 
 tokio.workspace = true
 
 # No rerun on wasm or mobile. Keep in sync with build.rs.
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))'.dependencies]
-rerun.workspace = true
+rerun = { workspace = true, optional = true }
 glam.workspace = true
 image.workspace = true
 log.workspace = true

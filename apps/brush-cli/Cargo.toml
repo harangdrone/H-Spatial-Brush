@@ -10,9 +10,15 @@ license.workspace = true
 name = "brush-cli"
 path = "src/main.rs"
 
+[features]
+default = ["lpips", "rerun"]
+# Leave these out with --no-default-features for a build without the LPIPS loss and the Rerun viewer.
+lpips = ["brush-process/lpips"]
+rerun = ["brush-process/rerun"]
+
 [dependencies]
 brush-async.path = "../../crates/brush-async"
-brush-process.path = "../../crates/brush-process"
+brush-process = { path = "../../crates/brush-process", default-features = false }
 
 indicatif.workspace = true
 indicatif-log-bridge = "0.2"

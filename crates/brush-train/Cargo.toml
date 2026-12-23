@@ -6,6 +6,9 @@ readme.workspace = true
 license.workspace = true
 
 [features]
+default = ["lpips"]
+# The optional LPIPS loss (--lpips-loss-weight); its VGG weights are compiled into the binary.
+lpips = ["dep:lpips"]
 debug-validation = ["brush-render/debug-validation"]
 
 [dependencies]
@@ -13,7 +16,7 @@ brush-render.path = "../brush-render"
 brush-dataset.path = "../brush-dataset"
 brush-loss.path = "../brush-loss"
 brush-serde.path = "../brush-serde"
-lpips.path = "../lpips"
+lpips = { path = "../lpips", optional = true }
 
 anyhow.workspace = true
 image.workspace = true

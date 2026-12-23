@@ -39,6 +39,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rust-docs
           targets: ${{ matrix.target }}
 
       - name: Install packages (Linux)
@@ -51,7 +52,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo build --release --locked -p brush-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked -p brush-cli --no-default-features --target ${{ matrix.target }}
 
       - name: Check it runs
         shell: bash
