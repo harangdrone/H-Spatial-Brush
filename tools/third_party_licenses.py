@@ -38,7 +38,7 @@ a = ap.parse_args()
 
 
 def cargo(*args):
-    return subprocess.run(["cargo", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["cargo", *args], cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
 
 def terms(expr):
@@ -127,9 +127,9 @@ for name, version in linked:
     sections.append("\n".join(lines))
 
 # The Rust standard library is linked into the binary as well: its notices come with the toolchain (component rust-docs).
-sysroot = Path(subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True).stdout.strip())
+sysroot = Path(subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip())
 std_notice = sysroot / "share" / "doc" / "rust" / "COPYRIGHT-library.html"
-rustc = subprocess.run(["rustc", "-V"], check=True, capture_output=True, text=True).stdout.strip()
+rustc = subprocess.run(["rustc", "-V"], check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 if not std_notice.is_file():
     problems.append(f"the notices of the Rust standard library are missing ({std_notice.name}); install the toolchain component rust-docs")
 
