@@ -4,6 +4,19 @@ This is the H-Spatial fork of [Brush](https://github.com/ArthurBrussee/brush) (A
 It is the training engine used by [H-Spatial Studio](https://github.com/harangdrone/H-SpatialStudio).
 Our branch is `hs-main`; `main` mirrors upstream so we can keep following it.
 
+## hs-v1.0.0-dev.5
+
+Same upstream base as dev.1, plus everything in dev.4 and:
+
+- **LPIPS loss and Rerun viewer are optional features** (build): `brush-cli`, `brush-process`, `brush-train` and `brush-rerun` have the cargo features `lpips` and `rerun`, on by default. The released packages are built with `--no-default-features`, so they contain neither; `--lpips-loss-weight` is then ignored with a warning and `--rerun-enabled` has no effect. Training results are unchanged.
+  Modified files: `apps/brush-cli/Cargo.toml`, `crates/brush-process/Cargo.toml`, `crates/brush-train/Cargo.toml`, `crates/brush-train/src/train.rs`, `crates/brush-rerun/Cargo.toml`, `crates/brush-rerun/build.rs`, `.github/workflows/hs-release.yml`.
+- **LPIPS weights are read from a file**: `crates/lpips/burn_mapped.bpk` is no longer in the repository. With the `lpips` feature, the weights are read from the file named by the environment variable `BRUSH_LPIPS_WEIGHTS` (a burnpack file as written by `lpips-convert`). The release workflow stops if a model weight file is in the repository.
+  Modified files: `crates/lpips/src/lib.rs`, `.gitignore`, `.github/workflows/hs-release.yml`.
+- **Option values with spaces** (fix): values that contain spaces, such as a path on a disk whose name has a space, are kept intact when `args.txt` of a dataset is merged with the command-line settings.
+  Modified file: `crates/brush-process/src/args_file.rs`.
+- **Third-party license texts in the packages**: each package contains `THIRD-PARTY-LICENSES.txt`, the license texts of the crates linked into `brush-cli` for that target, and `RUST-STANDARD-LIBRARY-COPYRIGHT.html`. They are collected by `tools/third_party_licenses.py`, which stops the packaging when a text is missing.
+  New files: `tools/third_party_licenses.py`, `tools/license-texts/`.
+
 ## hs-v1.0.0-dev.4
 
 Same upstream base as dev.1, plus everything in dev.3 and:

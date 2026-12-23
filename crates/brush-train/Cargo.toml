@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = ["lpips"]
-# The optional LPIPS loss (--lpips-loss-weight); its VGG weights are compiled into the binary.
+# The optional LPIPS loss (--lpips-loss-weight). Its weights are read from the file named by BRUSH_LPIPS_WEIGHTS.
 lpips = ["dep:lpips"]
 debug-validation = ["brush-render/debug-validation"]
 
