@@ -70,7 +70,8 @@ jobs:
           EXE=brush-cli; [ "$RUNNER_OS" = "Windows" ] && EXE=brush-cli.exe
           cp "target/${{ matrix.target }}/release/$EXE" "$NAME/"
           cp LICENSE CHANGES.md "$NAME/"
-          printf 'H-Spatial build of Brush (Apache-2.0)\nSource: https://github.com/%s commit %s (%s)\nUpstream: https://github.com/ArthurBrussee/brush\nChanges: see CHANGES.md\n' \
+          python3 tools/third_party_licenses.py --target ${{ matrix.target }} --out "$NAME/THIRD-PARTY-LICENSES.txt"
+          printf 'H-Spatial build of Brush (Apache-2.0)\nSource: https://github.com/%s commit %s (%s)\nUpstream: https://github.com/ArthurBrussee/brush\nChanges: see CHANGES.md\nThird-party crates and their licenses: see THIRD-PARTY-LICENSES.txt\n' \
             "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REF_NAME" > "$NAME/SOURCE.txt"
           if [ "${{ matrix.ext }}" = "zip" ]; then
             7z a -tzip "$NAME.zip" "$NAME" > /dev/null
