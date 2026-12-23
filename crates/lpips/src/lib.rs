@@ -144,16 +144,22 @@ impl LpipsModel {
     }
 }
 
+/// Environment variable naming the LPIPS weights file.
+pub const WEIGHTS_ENV: &str = "BRUSH_LPIPS_WEIGHTS";
+
 pub fn load_vgg_lpips(device: &Device) -> LpipsModel {
     use burn::store::ModuleRecord;
     use burn::tensor::Bytes;
     let model = LpipsModel::new(device);
 
-    // Weights are stored as f16 burnpack; cast up to the model's f32 on load.
-    #[allow(clippy::large_include_file)]
-    static PACKED_WEIGHTS: &[u8] = include_bytes!("../burn_mapped.bpk");
+    // The weights are not part of this repository. They are read from the file named by
+    // BRUSH_LPIPS_WEIGHTS (f16 burnpack, as written by lpips-convert) and cast up to f32.
+    let path = std::env::var_os(WEIGHTS_ENV).expect(
+        "the LPIPS weights are not included: set BRUSH_LPIPS_WEIGHTS to a weights file to use the LPIPS loss",
+    );
+    let weights = std::fs::read(&path).expect("could not read the LPIPS weights file");
 
-    let record = ModuleRecord::from_bytes(Bytes::from_bytes_vec(PACKED_WEIGHTS.to_vec()))
+    let record = ModuleRecord::from_bytes(Bytes::from_bytes_vec(weights))
         .expect("Should decode packed weights")
         .cast_to_module_dtype();
     model.load_record(record)
@@ -184,6 +190,9 @@ mod tests {
 
     #[wasm_bindgen_test(unsupported = tokio::test)]
     async fn test_structural_properties() {
+        if std::env::var_os(super::WEIGHTS_ENV).is_none() {
+            return; // needs a weights file
+        }
         let device: Device = brush_cube::test_helpers::test_device().await.into();
         let image1 = image::load_from_memory(APPLE_PNG).expect("Failed to load apple.png");
         let image2 = image::load_from_memory(PEAR_PNG).expect("Failed to load pear.png");
@@ -203,6 +212,9 @@ mod tests {
 
     #[wasm_bindgen_test(unsupported = tokio::test)]
     async fn test_matches_pytorch_reference() {
+        if std::env::var_os(super::WEIGHTS_ENV).is_none() {
+            return; // needs a weights file
+        }
         let device: Device = brush_cube::test_helpers::test_device().await.into();
         let image1 = image::load_from_memory(APPLE_PNG).expect("Failed to load apple.png");
         let image2 = image::load_from_memory(PEAR_PNG).expect("Failed to load pear.png");

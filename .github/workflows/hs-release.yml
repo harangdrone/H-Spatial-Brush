@@ -50,6 +50,12 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: No model weights in the source
+        shell: bash
+        run: |
+          F="$(git ls-files '*.bpk' '*.pth' '*.pt' '*.onnx' '*.ckpt')"
+          [ -z "$F" ] || { echo "model weight files in the repository: $F"; exit 1; }
+
       - name: Build
         shell: bash
         run: cargo build --release --locked -p brush-cli --no-default-features --target ${{ matrix.target }}
