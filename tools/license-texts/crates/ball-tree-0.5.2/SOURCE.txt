@@ -1,0 +1,1 @@
+From https://github.com/grantslatton/ball-tree at HEAD (commit 483255d896457d0cd9b8520eb088adf1246a9ec1): LICENSE

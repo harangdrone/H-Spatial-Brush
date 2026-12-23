@@ -7,8 +7,8 @@ The crates are those `cargo tree -p brush-cli --no-default-features -e normal --
 the released packages (build and dev dependencies are
 not linked). For each crate the LICENSE / COPYING / NOTICE / COPYRIGHT / AUTHORS files of its published source are
 copied as they are; for a git dependency the files at the top of its repository are taken as well. A crate that
-ships no such file gets the standard text of its declared license from tools/license-texts/, with the authors and
-repository of its Cargo.toml. The script stops when a crate has a license outside ALLOW, or when neither a file
+ships no such file is used under the Apache License 2.0 when its license allows that; otherwise the license files of
+its repository, kept in tools/license-texts/crates/<name>-<version>/, are used. The script stops when a crate has a license outside ALLOW, or when neither a file
 nor a standard text is found. Crates under the MPL-2.0 are listed again with the address their source of that version is downloaded from.
 The notices of the Rust standard library (toolchain component rust-docs) are copied next to the file.
 """
@@ -24,6 +24,11 @@ ROOT = Path(__file__).resolve().parent.parent
 TEXTS = ROOT / "tools" / "license-texts"
 ALLOW = {"MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD",
          "Unlicense", "CC0-1.0", "BSL-1.0", "Unicode-3.0", "CDLA-Permissive-2.0", "MPL-2.0"}
+# Crates (name: version) whose repository was checked and has no license file either.
+NO_UPSTREAM_FILE = {"genawaiter": "0.99.1", "genawaiter-macro": "0.99.1", "indicatif-log-bridge": "0.2.3", "pack1": "1.1.0",
+                    "utf8-chars": "3.0.7", "buildid": "1.0.5"}
+# Crates whose Cargo.toml names no repository.
+REPOSITORY = {"zune-inflate": "https://github.com/etemesi254/zune-image"}
 FILES = re.compile(r"^(licen[sc]e|copying|notice|copyright|unlicense|authors|patents)([-_. ].*)?$|.*[-_.]licen[sc]e(\.\w+)?$", re.I)
 
 ap = argparse.ArgumentParser()
@@ -85,19 +90,37 @@ for name, version in linked:
             if (d / sub).is_dir():
                 found += sorted(f for f in (d / sub).iterdir() if f.is_file())
     lines = [f"{name} {version}", f"    License: {p['license'] or 'see the files below'}"]
+    if not p.get("repository") and name in REPOSITORY:
+        p["repository"] = REPOSITORY[name]
     if p.get("repository"):
         lines.append(f"    Source: {p['repository']}")
     if p.get("authors"):
         lines.append(f"    Authors: {', '.join(p['authors'])}")
     if found:
         lines += [ref(f.name, f.read_text(encoding="utf-8", errors="replace")) for f in found]
-    else:                                                  # nothing in the published crate: the standard text of the license
-        alt = next((x for x in usable if all((TEXTS / f"{t}.txt").exists() for t in x)), None)
-        if not alt:
-            problems.append(f"{name} {version}: no license file in the crate and no standard text for '{p['license']}'")
+    else:                                                  # nothing in the published crate
+        extra = TEXTS / "crates" / f"{name}-{version}"
+        apache = [["Apache-2.0"]] if ["Apache-2.0"] in usable else []
+        if extra.is_dir() and not apache:                  # the files of its repository, kept in tools/license-texts/crates/
+            lines.append("    The published crate contains no license file; the files below are from its repository:")
+            lines.append("    " + (extra / "SOURCE.txt").read_text(encoding="utf-8").strip().replace("\n", "\n    "))
+            lines += [ref(f.name, f.read_text(encoding="utf-8", errors="replace")) for f in sorted(extra.iterdir()) if f.name != "SOURCE.txt"]
+        elif apache:                                       # a choice that includes the Apache License 2.0, or that license alone
+            lines.append("    The published crate contains no license file. Used under the Apache License 2.0:")
+            lines.append(ref("Apache-2.0", (TEXTS / "Apache-2.0.txt").read_text(encoding="utf-8")))
+            if extra.is_dir():                             # NOTICE and similar files of its repository
+                lines.append("    " + (extra / "SOURCE.txt").read_text(encoding="utf-8").strip().replace("\n", "\n    "))
+                lines += [ref(f.name, f.read_text(encoding="utf-8", errors="replace")) for f in sorted(extra.iterdir()) if f.name != "SOURCE.txt"]
+        elif NO_UPSTREAM_FILE.get(name) == version and all((TEXTS / f"{t}.txt").exists() for t in usable[0]):
+            lines.append("    Neither the published crate nor its repository contains a license file; the standard text of the stated license:")
+            lines += [ref(t, (TEXTS / f"{t}.txt").read_text(encoding="utf-8")) for t in usable[0]]
+        else:
+            problems.append(f"{name} {version}: no license file in the crate; add the files of its repository to tools/license-texts/crates/{name}-{version}/")
             continue
-        lines.append("    The published crate contains no license file; the standard text applies:")
-        lines += [ref(t, (TEXTS / f"{t}.txt").read_text(encoding="utf-8")) for t in alt]
+        if not p.get("authors") and p.get("repository"):
+            lines.append(f"    Repository owner: {p['repository'].rstrip('/').split('/')[-2] if p['repository'].count('/') >= 4 else p['repository']}")
+        if NO_UPSTREAM_FILE.get(name) == version and (apache or extra.is_dir()):
+            lines.append("    Its repository contains no license file.")
         standard += 1
     if any("MPL-2.0" in alt for alt in alts) and not any("MPL-2.0" not in alt for alt in usable):
         mpl.append(f"    {name} {version}: https://crates.io/api/v1/crates/{name}/{version}/download  (repository: {p.get('repository') or 'not stated'})")

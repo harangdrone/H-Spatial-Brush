@@ -1,0 +1,2 @@
+From https://github.com/madsmtm/objc2 at frameworks-0.3.2 (commit 7b1abfd750a2cacaea71d6a56ecfb83cb7de560b): LICENSE.md
+LICENSE-MIT.txt is from the default branch (commit 7ae07cf7fd238026137ace8e62f94a43cab4870a); the tagged version has LICENSE.md only.

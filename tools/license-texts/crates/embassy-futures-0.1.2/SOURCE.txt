@@ -1,0 +1,1 @@
+From https://github.com/embassy-rs/embassy at embassy-futures-v0.1.2 (commit 3e8d8fec15286eb25b8bba7d103c8fc279544551): NOTICE.md

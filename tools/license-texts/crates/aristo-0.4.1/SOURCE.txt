@@ -1,0 +1,1 @@
+From https://github.com/aretta-ai/aristo at v0.4.1 (commit b6f9585a26a5ff2064134143aa10c813d2795546): LICENSE
