@@ -41,6 +41,29 @@ HEADER_SUFFIXES = {".xml", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".s",
 HEADER_RE = re.compile(r"copyright|permission is hereby granted|licensed under|redistribution and use", re.I)
 HEADERS_CHECKED = {"icu_properties": "2.4.0"}          # data/prop_numbers.txt: Unicode, Inc., the license in the crate's LICENSE file
 
+# A notice in the comment at the top of a Rust file: a copyright line or license text, or the origin of code taken from elsewhere.
+RS_NOTICE = re.compile(r"copyright|permission is hereby granted|redistribution and use|\borigin:|ported from|derived from|"
+                       r"adapted from|translated from|taken from|based on code", re.I)
+
+
+def rs_header(path):
+    """The comment lines at the top of a Rust source file (line comments and block comments, up to the first line of code)."""
+    out, block = [], False
+    for ln in path.read_text(encoding="utf-8", errors="replace").split("\n")[:200]:
+        t = ln.strip()
+        if block:
+            out.append(ln)
+            block = "*/" not in t
+        elif t.startswith("/*"):
+            out.append(ln)
+            block = "*/" not in t
+        elif t.startswith("//") or not t:
+            out.append(ln)
+        else:
+            break
+    return "\n".join(out).strip("\n")
+
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--target", required=True)
 ap.add_argument("--out", required=True)
@@ -77,9 +100,10 @@ def ref(label, body):
 
 for name, version in linked:
     p = pkgs[(name, version)]
-    if not p["source"]:                                    # the crates of this repository: its own LICENSE
-        continue
     crate = Path(p["manifest_path"]).parent
+    copied = not p["source"] and (ROOT / "third_party") in crate.parents   # a changed copy of another project's crate
+    if not p["source"] and not copied:                     # the crates of this repository: its own LICENSE
+        continue
     alts = terms(p["license"])
     if not alts and p.get("license_file"):
         alts = [["see file"]]
@@ -88,7 +112,9 @@ for name, version in linked:
         problems.append(f"{name} {version}: license '{p['license']}' is not in the allowed list")
         continue
     dirs = [crate]
-    if p["source"].startswith("git+"):                     # a crate inside a repository: the files at the top apply to it
+    if copied:                                             # the license files are at the top of the copied folder
+        dirs.append(next(q for q in crate.parents if q.parent == ROOT / "third_party"))
+    elif p["source"].startswith("git+"):                     # a crate inside a repository: the files at the top apply to it
         q = crate
         while q.parent.parent.name != "checkouts" and len(q.parts) > 3:
             q = q.parent
@@ -116,10 +142,16 @@ for name, version in linked:
                     unchecked.append(rel.as_posix())
             elif HEADER_RE.search(head):
                 unchecked.append(rel.as_posix())
+        elif f.suffix.lower() == ".rs":                    # a Rust file whose first comment carries a notice of its own
+            top = rs_header(f)
+            if top and RS_NOTICE.search(top):
+                headers.append((rel.as_posix(), top))
     if unchecked and HEADERS_CHECKED.get(name) != version:
         problems.append(f"{name} {version}: files with a notice of their own ({', '.join(unchecked[:5])}); check them and list the crate in HEADERS_CHECKED")
         continue
     lines = [f"{name} {version}", f"    License: {p['license'] or 'see the files below'}"]
+    if copied:
+        lines.append(f"    A changed copy in {crate.relative_to(ROOT).as_posix()} of this repository; see CHANGES.md in {dirs[1].relative_to(ROOT).as_posix()}.")
     if not p.get("repository") and name in REPOSITORY:
         p["repository"] = REPOSITORY[name]
     if p.get("repository"):
