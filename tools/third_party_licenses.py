@@ -128,8 +128,6 @@ for name, version in linked:
         lines.append(f"    Authors: {', '.join(p['authors'])}")
     if found:
         lines += [ref(f.name, f.read_text(encoding="utf-8", errors="replace")) for f in found]
-        lines += [ref(f.relative_to(crate).as_posix(), f.read_text(encoding="utf-8", errors="replace")) for f in inner]
-        lines += [ref(f"notice in {rel}", body) for rel, body in headers]
     else:                                                  # nothing in the published crate
         extra = TEXTS / "crates" / f"{name}-{version}"
         apache = [["Apache-2.0"]] if ["Apache-2.0"] in usable else []
@@ -154,6 +152,8 @@ for name, version in linked:
         if NO_UPSTREAM_FILE.get(name) == version and (apache or extra.is_dir()):
             lines.append("    Its repository contains no license file.")
         standard += 1
+    lines += [ref(f.relative_to(crate).as_posix(), f.read_text(encoding="utf-8", errors="replace")) for f in inner]
+    lines += [ref(f"notice in {rel}", body) for rel, body in headers]
     if any("MPL-2.0" in alt for alt in alts) and not any("MPL-2.0" not in alt for alt in usable):
         mpl.append(f"    {name} {version}: https://crates.io/api/v1/crates/{name}/{version}/download  (repository: {p.get('repository') or 'not stated'})")
     sections.append("\n".join(lines))
