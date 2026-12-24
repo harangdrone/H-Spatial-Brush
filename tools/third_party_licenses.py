@@ -46,6 +46,24 @@ RS_NOTICE = re.compile(r"copyright|permission is hereby granted|redistribution a
                        r"adapted from|translated from|taken from|based on code", re.I)
 
 
+# A notice inside a file, not at its top: crate -> (file, pattern, license text in tools/license-texts/, what it is). The doc comment
+# around the pattern is listed, followed by that text.
+IN_FILE = {"burn-optim": [("src/optim/lbfgs.rs", r"Ported from \[pytorch\]", "pytorch-LICENSE.txt",
+                           "the license of PyTorch (https://github.com/pytorch/pytorch LICENSE at v2.16.0, commit 27e20e8715c941909a0fabc8d9efb408936a04b1)")]}
+
+
+def doc_comment(path, pattern):
+    """The run of comment lines around the first line that matches."""
+    rows = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    i = next(k for k, ln in enumerate(rows) if re.search(pattern, ln))
+    a = b = i
+    while a > 0 and rows[a - 1].strip().startswith("//"):
+        a -= 1
+    while b + 1 < len(rows) and rows[b + 1].strip().startswith("//"):
+        b += 1
+    return "\n".join(rows[a:b + 1])
+
+
 def rs_header(path):
     """The comment lines at the top of a Rust source file (line comments and block comments, up to the first line of code)."""
     out, block = [], False
@@ -125,6 +143,8 @@ for name, version in linked:
         for sub in ("LICENSES", "licenses", "license"):
             if (d / sub).is_dir():
                 found += sorted(f for f in (d / sub).iterdir() if f.is_file())
+    # a file that holds only the path of another file (a link stored as text): the file it names, at the top of the repository, is in the list
+    found = [f for f in found if not re.fullmatch(r"\.\./[\w./-]+", f.read_text(encoding="utf-8", errors="replace").strip())]
     for f in sorted(crate.rglob("*")):                     # license files further inside the crate, and notices in file headers
         rel = f.relative_to(crate)
         if not f.is_file() or len(rel.parts) < 2 or SKIP_DIRS & set(rel.parts[:-1]) or f in found:
@@ -146,6 +166,8 @@ for name, version in linked:
             top = rs_header(f)
             if top and RS_NOTICE.search(top):
                 headers.append((rel.as_posix(), top))
+    for rel, pattern, text, what in IN_FILE.get(name, []):  # stops (StopIteration, missing file) when the file no longer has it
+        headers.append((rel, doc_comment(crate / rel, pattern) + f"\n\n[{what}]\n\n" + (TEXTS / text).read_text(encoding="utf-8").rstrip("\n")))
     if unchecked and HEADERS_CHECKED.get(name) != version:
         problems.append(f"{name} {version}: files with a notice of their own ({', '.join(unchecked[:5])}); check them and list the crate in HEADERS_CHECKED")
         continue
