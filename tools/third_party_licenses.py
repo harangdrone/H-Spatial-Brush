@@ -14,6 +14,7 @@ The notices of the Rust standard library (toolchain component rust-docs) are cop
 """
 import argparse
 import hashlib
+import html
 import json
 import re
 import subprocess
@@ -29,7 +30,16 @@ NO_UPSTREAM_FILE = {"genawaiter": "0.99.1", "genawaiter-macro": "0.99.1", "indic
                     "utf8-chars": "3.0.7", "buildid": "1.0.5"}
 # Crates whose Cargo.toml names no repository.
 REPOSITORY = {"zune-inflate": "https://github.com/etemesi254/zune-image"}
-FILES = re.compile(r"^(licen[sc]e|copying|notice|copyright|unlicense|authors|patents)([-_. ].*)?$|.*[-_.]licen[sc]e(\.\w+)?$", re.I)
+FILES = re.compile(r"^(licen[sc]es?|copying|notices?|copyright|unlicense|authors|contributors|patents|attribution|acknowledge?ments?|credits|"
+                   r"third[-_. ]?party)([-_. ].*)?$|.*[-_.](licen[sc]e|notices?)(\.\w+)?$", re.I)
+# Folders of a crate that are not part of what is compiled into the program.
+SKIP_DIRS = {"tests", "test", "benches", "examples", "fuzz", "target", "scripts", "ci", ".github"}
+# Files other than Rust source that carry a copyright or license text of their own in their first lines. XML files (the
+# Wayland protocol descriptions) have it in a <copyright> element, which is copied into the output. For any other such
+# file the crate must be listed here (name: version) after checking that its license files cover the header.
+HEADER_SUFFIXES = {".xml", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".s", ".asm", ".inc", ".glsl", ".wgsl", ".txt", ".py", ".js"}
+HEADER_RE = re.compile(r"copyright|permission is hereby granted|licensed under|redistribution and use", re.I)
+HEADERS_CHECKED = {"icu_properties": "2.4.0"}          # data/prop_numbers.txt: Unicode, Inc., the license in the crate's LICENSE file
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--target", required=True)
@@ -83,12 +93,32 @@ for name, version in linked:
         while q.parent.parent.name != "checkouts" and len(q.parts) > 3:
             q = q.parent
             dirs.append(q)
-    found = []
+    found, inner, headers, unchecked = [], [], [], []
     for d in dirs:
         found += sorted(f for f in d.iterdir() if f.is_file() and FILES.match(f.name))
         for sub in ("LICENSES", "licenses", "license"):
             if (d / sub).is_dir():
                 found += sorted(f for f in (d / sub).iterdir() if f.is_file())
+    for f in sorted(crate.rglob("*")):                     # license files further inside the crate, and notices in file headers
+        rel = f.relative_to(crate)
+        if not f.is_file() or len(rel.parts) < 2 or SKIP_DIRS & set(rel.parts[:-1]) or f in found:
+            if not (f.is_file() and len(rel.parts) == 1 and f.suffix.lower() in HEADER_SUFFIXES and f not in found):
+                continue
+        if len(rel.parts) > 1 and FILES.match(f.name) and f.suffix.lower() != ".rs":
+            inner.append(f)
+        elif f.suffix.lower() in HEADER_SUFFIXES:
+            head = f.read_bytes()[:4000].decode("utf-8", errors="replace")
+            if f.suffix.lower() == ".xml":
+                m = re.search(r"<copyright>(.*?)</copyright>", f.read_text(encoding="utf-8", errors="replace"), re.S)
+                if m:
+                    headers.append((rel.as_posix(), "\n".join(line.strip() for line in html.unescape(m.group(1)).strip().splitlines())))
+                elif HEADER_RE.search(head):
+                    unchecked.append(rel.as_posix())
+            elif HEADER_RE.search(head):
+                unchecked.append(rel.as_posix())
+    if unchecked and HEADERS_CHECKED.get(name) != version:
+        problems.append(f"{name} {version}: files with a notice of their own ({', '.join(unchecked[:5])}); check them and list the crate in HEADERS_CHECKED")
+        continue
     lines = [f"{name} {version}", f"    License: {p['license'] or 'see the files below'}"]
     if not p.get("repository") and name in REPOSITORY:
         p["repository"] = REPOSITORY[name]
@@ -98,6 +128,8 @@ for name, version in linked:
         lines.append(f"    Authors: {', '.join(p['authors'])}")
     if found:
         lines += [ref(f.name, f.read_text(encoding="utf-8", errors="replace")) for f in found]
+        lines += [ref(f.relative_to(crate).as_posix(), f.read_text(encoding="utf-8", errors="replace")) for f in inner]
+        lines += [ref(f"notice in {rel}", body) for rel, body in headers]
     else:                                                  # nothing in the published crate
         extra = TEXTS / "crates" / f"{name}-{version}"
         apache = [["Apache-2.0"]] if ["Apache-2.0"] in usable else []
