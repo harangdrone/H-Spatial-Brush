@@ -17,7 +17,7 @@ Same upstream base as dev.1, plus everything in dev.4 and:
 - **Third-party license texts in the packages**: each package contains `THIRD-PARTY-LICENSES.txt`, the license texts of the crates linked into `brush-cli` for that target, and `RUST-STANDARD-LIBRARY-COPYRIGHT.html`. They are collected by `tools/third_party_licenses.py`, which stops the packaging when a text is missing.
   New files: `tools/third_party_licenses.py`, `tools/license-texts/`.
 
-- **Unused FP4/FP8 support removed from cubecl-common** (build): `cubecl-common` is built from the copy in `third_party/cubecl`, which leaves out FP4/FP8 conversion and the `float8` dependency (see `third_party/cubecl/CHANGES.md`). Training results are unchanged.
+- **Unused FP4/FP8 support removed from cubecl-common** (build): `cubecl-common` is built from the copy in `third_party/cubecl`, which leaves out FP4/FP8 conversion and the `float8` dependency (see `third_party/cubecl/CHANGES.md`).
   Modified files: `Cargo.toml`, `Cargo.lock`; added `third_party/cubecl/`.
 
 ## hs-v1.0.0-dev.4
